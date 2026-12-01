@@ -34,6 +34,9 @@ function salesFilter(req) {
 
 const FROM = `FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers cu ON cu.id = s.customer_id`;
 
+// CLASS PART: Catat | SALE | READ
+// Class routine: fn_view_sales  (db/class/20_catat.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.get('/', can('sales.view_own', 'sales.view_all'), wrap(async (req, res) => {
   const { size, page, offset } = paging(req.query, 10);
   const { w, params } = salesFilter(req);
@@ -59,6 +62,8 @@ router.get('/analytics', can('sales.view_own', 'sales.view_all'), wrap(async (re
   res.json({ ...rows[0].data, scope: forUser ? 'own' : 'store' });
 }));
 
+// RELATED TO CLASS PART: Catat | SALE. No exact class routine.
+// Downloads the sales list as CSV.
 router.get('/export.csv', can('sales.view_all'), wrap(async (req, res) => {
   const { w, params } = salesFilter(req);
   const { rows } = await query(
@@ -69,6 +74,9 @@ router.get('/export.csv', can('sales.view_all'), wrap(async (req, res) => {
     rows.map((r) => [r.sale_no, r.created_at, r.cashier, r.payment_method, r.customer, r.subtotal, r.discount, r.total, r.status])));
 }));
 
+// CLASS PART: Catat | SALE_ITEM | READ
+// Class routine: fn_view_sale_items  (db/class/20_catat.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.get('/:id(\\d+)', can('sales.view_own', 'sales.view_all'), wrap(async (req, res) => {
   const data = await loadReceipt(parseInt(req.params.id, 10));
   // A cashier asking for someone else's sale gets the same "not found" as a missing one.
@@ -77,6 +85,8 @@ router.get('/:id(\\d+)', can('sales.view_own', 'sales.view_all'), wrap(async (re
   res.json(data);
 }));
 
+// RELATED TO CLASS PART: Catat | SALE (also changes Aredidon's PRODUCT stock). No exact class routine.
+// A refund keeps the sale. This is NOT sp_void_sale, which deletes it.
 // Refund a whole sale: needs the permission, and the owner PIN when one is set.
 router.post('/:id(\\d+)/refund', can('sales.refund'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);

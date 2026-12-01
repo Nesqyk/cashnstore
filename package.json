@@ -15,6 +15,7 @@
     "db:setup": "node scripts/db.js setup",
     "db:seed": "node scripts/db.js seed",
     "db:fresh": "node scripts/db.js fresh",
+    "db:routines": "node scripts/db.js routines",
     "check": "node scripts/check.js",
     "smoke": "node scripts/smoke.js"
   },
@@ -22,6 +23,7 @@
     "bcryptjs": "^2.4.3",
     "connect-pg-simple": "^10.0.0",
     "dotenv": "^16.4.5",
+    "echarts": "^6.1.0",
     "express": "^4.19.2",
     "express-session": "^1.18.0",
     "pg": "^8.12.0"

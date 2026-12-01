@@ -30,6 +30,9 @@ function readBody(body, { partial = false } = {}) {
   return out;
 }
 
+// CLASS PART: Aredidon | PRODUCT | READ
+// Class routine: fn_search_products  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 // ---- list for the Products screen ---------------------------------------------------------
 router.get('/', can('products.view'), wrap(async (req, res) => {
   const { size, page, offset } = paging(req.query, 12);
@@ -66,6 +69,9 @@ router.get('/', can('products.view'), wrap(async (req, res) => {
   res.json({ products: rows.rows, total: count.rows[0].n, page, size, counts: counts.rows[0] });
 }));
 
+// CLASS PART: Aredidon | PRODUCT | READ
+// Class routine: fn_search_products  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 // Everything the register needs in one call (active products only).
 router.get('/pos', can('pos.sell'), wrap(async (req, res) => {
   const [products, categories, st] = await Promise.all([
@@ -84,6 +90,8 @@ router.get('/analytics', can('analytics.store'), wrap(async (req, res) => {
   res.json(rows[0].data);
 }));
 
+// RELATED TO CLASS PART: Aredidon | PRODUCT. No exact class routine.
+// Looks up one product by barcode.
 router.get('/barcode/:code', can('products.view', 'pos.sell'), wrap(async (req, res) => {
   const { rows } = await query(
     `SELECT ${LIST_COLS} FROM products p LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN suppliers s ON s.id = p.supplier_id
@@ -92,6 +100,8 @@ router.get('/barcode/:code', can('products.view', 'pos.sell'), wrap(async (req, 
   res.json({ product: rows[0] });
 }));
 
+// RELATED TO CLASS PART: Aredidon | PRODUCT. No exact class routine.
+// Shows one product with its stock history.
 router.get('/:id(\\d+)', can('products.view'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const { rows } = await query(
@@ -111,6 +121,9 @@ router.get('/:id(\\d+)', can('products.view'), wrap(async (req, res) => {
   res.json({ product: rows[0], movements: moves.rows, sold_30d: sold.rows[0] });
 }));
 
+// CLASS PART: Aredidon | PRODUCT | CREATE
+// Class routine: sp_add_product  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 // ---- create / edit / archive ---------------------------------------------------------------
 router.post('/', can('products.manage'), wrap(async (req, res) => {
   const d = readBody(req.body);
@@ -138,6 +151,9 @@ router.post('/', can('products.manage'), wrap(async (req, res) => {
   res.status(201).json({ id: product.id });
 }));
 
+// CLASS PART: Aredidon | PRODUCT | UPDATE
+// Class routine: sp_update_product  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.put('/:id(\\d+)', can('products.manage'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const d = readBody(req.body, { partial: true });
@@ -156,6 +172,8 @@ router.put('/:id(\\d+)', can('products.manage'), wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// RELATED TO CLASS PART: Aredidon | PRODUCT. No exact class routine.
+// Hides or restores a product. This is NOT sp_delete_product; nothing is deleted.
 // Archive / restore. Products with sales history are never deleted, only hidden from the register.
 router.post('/:id(\\d+)/archive', can('products.manage'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
@@ -166,6 +184,9 @@ router.post('/:id(\\d+)/archive', can('products.manage'), wrap(async (req, res) 
   res.json({ ok: true });
 }));
 
+// CLASS PART: Aredidon | PRODUCT | UPDATE
+// Class routine: sp_update_product (stock quantity)  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 // Manual stock fix (count was wrong, item broke, etc.)
 router.post('/:id(\\d+)/adjust', can('products.manage'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
@@ -185,6 +206,9 @@ router.post('/:id(\\d+)/adjust', can('products.manage'), wrap(async (req, res) =
   res.json({ ok: true });
 }));
 
+// CLASS PART: Aredidon | PRODUCT | UPDATE
+// Class routine: sp_update_product (restock)  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 // ---- restock ---------------------------------------------------------------------------------
 router.post('/:id(\\d+)/restock', can('inventory.restock'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);

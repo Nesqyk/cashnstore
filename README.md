@@ -1,5 +1,20 @@
 # CashNStore
 
+## Where are our stored routines?
+
+**Full guide: [docs/STORED_ROUTINES.md](docs/STORED_ROUTINES.md)** (files, pgAdmin steps, app endpoints, known problems)
+
+| Member | Routines | SQL file |
+| --- | --- | --- |
+| James A. Aredidon | `sp_add_staff_account`, `fn_view_staff_accounts`, `sp_update_staff_account`, `sp_delete_staff_account`, `sp_add_product`, `fn_search_products`, `sp_update_product`, `sp_delete_product` | [10_aredidon.sql](db/class/10_aredidon.sql) |
+| Kirsten Iana Catat | `sp_create_sale`, `fn_view_sales`, `sp_recalculate_sale_total`, `sp_void_sale`, `sp_add_sale_item`, `fn_view_sale_items`, `sp_update_sale_item_qty`, `sp_remove_sale_item` | [20_catat.sql](db/class/20_catat.sql) |
+| Tyrone Tabornal | `sp_record_cash_in`, `sp_record_cash_out`, `fn_get_gcash_history`, `sp_update_gcash_txn`, `sp_delete_gcash_txn` (helper: `fn_is_active_owner`) | [30_tabornal.sql](db/class/30_tabornal.sql) |
+| Mary Angel Kate Sasutil | `sp_raise_inventory_alert`, `fn_view_inventory_alerts`, `sp_resolve_inventory_alert`, `sp_delete_inventory_alert` | [40_sasutil.sql](db/class/40_sasutil.sql), [app version](db/05_inventory_alerts.sql) |
+
+- **In pgAdmin:** database `cashnstore` > Schemas > `cashnstore` > **Functions and Procedures** (two separate lists; check both). Each one's **Comment** names its owner.
+- **Supporting functions** (app analytics, reports, helpers and the security functions) are labelled too, with an owner or **Shared (Group 7)**. They are not submitted routines. See the [list in the guide](docs/STORED_ROUTINES.md#supporting-functions).
+- **The web app** calls only the app version of Sasutil's routines (schema `public`). Its other features use their own SQL.
+
 Point of sale, inventory, GCash cash in/out and store analytics for a small tindahan.
 Plain HTML/JS front end (no build step), Node + Express back end, PostgreSQL database.
 
@@ -13,7 +28,7 @@ Demo data is **Aling Maria's Tindahan & E-Services** (Ibabao, Perrelos, Carcar C
 | Dashboard | Owner: sales, orders, drawer cash, GCash float, low stock, plus an Analytics section (trend vs previous period, category change, top sellers, busy-hours heat map, payment mix, GCash activity). Cashier: own shift, daily goal, hourly sales vs yesterday, payment mix |
 | Point of sale | Product grid with search/barcode, senior/PWD discount, review, cash / GCash / utang payment, change, receipt (80 mm, 58 mm, A4) and print |
 | Products | List with filters, add/edit, archive, stock adjust, restock with supplier and invoice |
-| Inventory | Low and out-of-stock alerts with days left, suggested order size, restock-order CSV, stock-out trend |
+| Inventory | Low and out-of-stock list with days left, suggested order size, stock alerts (raise, view, resolve, delete), restock-order CSV, stock-out trend |
 | Sales | History, filters, sale details, refund (permission + owner PIN, stock is returned), CSV export, today's analytics |
 | GCash | Cash in and cash out with fee quote, float and drawer effect, transaction history and details, fee analytics |
 | Staff | Add/edit, "can log in" switch, reset code, temporary password, shift coverage, sales by cashier |
@@ -45,7 +60,7 @@ Afterwards, open pgAdmin, right-click *Databases* > *Refresh*, and `cashnstore` 
 ### Or do it by hand in pgAdmin
 
 1. Right-click *Databases > Create > Database*, name it `cashnstore`, encoding `UTF8`.
-2. Open the Query Tool on it and run, in order: `db/01_schema.sql`, `db/02_rbac.sql`, `db/03_functions.sql`, `db/04_demo_seed.sql` (skip the seed for an empty store). `db/00_reset.sql` wipes everything and is only for starting over.
+2. Open the Query Tool on it and run, in order: `db/01_schema.sql`, `db/02_rbac.sql`, `db/03_functions.sql`, `db/05_inventory_alerts.sql`, `db/04_demo_seed.sql` (skip the seed for an empty store). `db/00_reset.sql` wipes everything and is only for starting over.
 3. `cp .env.example .env`, set `DATABASE_URL` (like `postgres://postgres:YOURPASSWORD@localhost:5432/cashnstore`) and `SESSION_SECRET`, then `npm start`.
 
 ### Demo logins
@@ -58,7 +73,7 @@ Password for every account: `Tindahan#123`
 | `juandelacruz`, `anareyes`, `markv`, `elenab`, `jaysond`, `cristines`, `ramoncruz` | Cashier |
 | `lizam` | Cashier, switched off ("cannot log in") |
 
-Change these before using the app for real. For a real store, run only the first three SQL files, then create your owner account:
+Change these before using the app for real. For a real store, run the SQL files except the seed, then create your owner account:
 
 ```sql
 INSERT INTO users (username, full_name, email, password_hash, role_id)
@@ -85,6 +100,23 @@ Access is checked on the server for every request from the `roles`, `permissions
 
 Cashiers see only their own sales. Store-wide analytics strips on Products, Inventory and Staff need `analytics.store`; the GCash strip needs `gcash.view`.
 
+## Stock alerts (stored routines)
+
+The app reaches the `inventory_alert` table only through the routines in `db/05_inventory_alerts.sql`.
+
+| Routine | Does | Who |
+| --- | --- | --- |
+| `sp_raise_inventory_alert` | Opens an alert for a product at or below its reorder level, one open alert per product | Owner, Cashier |
+| `fn_view_inventory_alerts` | Lists alerts, open first, with an optional `OPEN` / `RESOLVED` filter | Owner, Cashier |
+| `sp_resolve_inventory_alert` | Resolves an alert after restocking; `p_force` closes it while still low | Owner, Cashier (force: Owner) |
+| `sp_delete_inventory_alert` | Deletes a resolved alert | Owner |
+
+To add them to a database that already has CashNStore data, open the Query Tool on it and run `db/05_inventory_alerts.sql`. Your existing data is not changed.
+
+## Class stored routines (schema `cashnstore`)
+
+`npm run db:routines` installs the class tables, the Database Security objects and every member's routines into the same database. It is safe to re-run. See [docs/STORED_ROUTINES.md](docs/STORED_ROUTINES.md).
+
 ## How the numbers work
 
 - **Prices are never trusted from the browser.** Checkout sends product ids and quantities; the server reads prices, applies the discount, checks stock under a row lock and writes the sale, items and stock movements in one transaction.
@@ -109,7 +141,8 @@ Cashiers see only their own sales. Store-wide analytics strips on Products, Inve
 ## Project layout
 
 ```
-db/           SQL: schema, roles/permissions, analytics functions, demo seed
+db/           SQL: schema, roles/permissions, analytics functions, stock alert routines, demo seed; class/ = the class activity
+docs/         STORED_ROUTINES.md: who owns which routine and where to find it
 server/       Express app: routes/, middleware/ (auth, CSRF guard, rate limit), lib/
 public/       Front end: index.html, css/app.css, js/ (router, api, charts, views/)
 scripts/      db.js (runs the SQL files), check.js, smoke.js

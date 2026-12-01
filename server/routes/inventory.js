@@ -1,7 +1,8 @@
 const express = require('express');
 const { query } = require('../db');
-const { wrap, toCsv } = require('../lib/http');
+const { HttpError, wrap, bad, int, oneOf, toCsv } = require('../lib/http');
 const { can } = require('../middleware/auth');
+const { audit } = require('../lib/audit');
 
 const router = express.Router();
 
@@ -31,6 +32,8 @@ const ALERTS_SQL = `
   LEFT JOIN last_restock lr ON lr.product_id = p.id
   WHERE p.is_active AND p.stock_qty <= p.reorder_level`;
 
+// No exact class routine: this "needs attention" list is worked out from product stock.
+// It is NOT fn_view_inventory_alerts (see /alert-records below).
 router.get('/alerts', can('inventory.view'), wrap(async (req, res) => {
   const status = req.query.status;
   const filter = status === 'out' ? `AND p.stock_qty = 0` : status === 'low' ? `AND p.stock_qty > 0` : '';
@@ -68,6 +71,60 @@ router.get('/restocks', can('inventory.view'), wrap(async (req, res) => {
      LEFT JOIN suppliers s ON s.id = r.supplier_id LEFT JOIN users u ON u.id = r.user_id
      ORDER BY r.received_on DESC, r.id DESC LIMIT 20`);
   res.json({ restocks: rows });
+}));
+
+// ---- low-stock alert records ---------------------------------------------------------------
+// inventory_alert is only reached through the stored routines in db/05_inventory_alerts.sql,
+// which hold the rules. These routes pass the request on and turn their errors into responses.
+async function routine(sql, params) {
+  try {
+    return await query(sql, params);
+  } catch (err) {
+    if (err.code === 'P0002') throw new HttpError(404, err.message);   // not found
+    if (err.code === 'P0001') throw bad(err.message);                  // a rule said no
+    if (err.code === '42501' && /^Access denied/.test(err.message)) throw new HttpError(403, err.message);
+    throw err;
+  }
+}
+const alertId = (req) => int(req.params.id, { min: 1, max: 2147483647, field: 'alert_id' });
+
+// CLASS PART: Sasutil | INVENTORY_ALERT | READ
+// CALLED (adapted version): fn_view_inventory_alerts  (db/05_inventory_alerts.sql)
+router.get('/alert-records', can('inventory.view'), wrap(async (req, res) => {
+  const status = oneOf(req.query.status, ['OPEN', 'RESOLVED'], { field: 'status', fallback: null });
+  const { rows } = await routine('SELECT * FROM fn_view_inventory_alerts($1)', [status]);
+  res.json({ alerts: rows });
+}));
+
+// CLASS PART: Sasutil | INVENTORY_ALERT | CREATE
+// CALLED (adapted version): sp_raise_inventory_alert  (db/05_inventory_alerts.sql)
+router.post('/alert-records', can('inventory.restock'), wrap(async (req, res) => {
+  const productId = int(req.body.product_id, { min: 1, max: 2147483647, field: 'product_id' });
+  const { rows } = await routine('CALL sp_raise_inventory_alert($1, NULL)', [productId]);
+  const id = rows[0].p_alert_id;
+  await audit(null, req.user.id, 'alert.raise', 'inventory_alert', id, { product_id: productId });
+  res.status(201).json({ alert_id: id });
+}));
+
+// CLASS PART: Sasutil | INVENTORY_ALERT | UPDATE
+// CALLED (adapted version): sp_resolve_inventory_alert  (db/05_inventory_alerts.sql)
+router.post('/alert-records/:id(\\d+)/resolve', can('inventory.restock'), wrap(async (req, res) => {
+  const id = alertId(req);
+  const force = req.body.force === true;
+  if (force && req.user.role !== 'owner') throw new HttpError(403, 'Only the owner can close an alert while stock is still low');
+  await routine('CALL sp_resolve_inventory_alert($1, $2)', [id, force]);
+  await audit(null, req.user.id, 'alert.resolve', 'inventory_alert', id, { force });
+  res.json({ ok: true });
+}));
+
+// CLASS PART: Sasutil | INVENTORY_ALERT | DELETE
+// CALLED (adapted version): sp_delete_inventory_alert  (db/05_inventory_alerts.sql)
+// The routine itself checks that the person is an active Owner.
+router.delete('/alert-records/:id(\\d+)', can('inventory.view'), wrap(async (req, res) => {
+  const id = alertId(req);
+  await routine('CALL sp_delete_inventory_alert($1, $2)', [req.user.id, id]);
+  await audit(null, req.user.id, 'alert.delete', 'inventory_alert', id);
+  res.json({ ok: true });
 }));
 
 module.exports = router;
