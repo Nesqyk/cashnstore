@@ -23,6 +23,8 @@ const FUNCS = [
   await one('products', 'SELECT count(*)::int AS products FROM products');
   await one('balances', 'SELECT drawer_cash() AS drawer, gcash_float() AS gcash_float');
   for (const f of FUNCS) await one(f.split('(')[0], `SELECT jsonb_typeof(${f}) AS type`);
+  await one('inventory alerts', 'SELECT count(*)::int AS alerts FROM fn_view_inventory_alerts()');
+  await one('alert procedures', "SELECT 1 / (count(*) = 3)::int AS ok FROM pg_proc WHERE prokind = 'p' AND pronamespace = 'public'::regnamespace AND proname IN ('sp_raise_inventory_alert','sp_resolve_inventory_alert','sp_delete_inventory_alert')");
   await c.end();
   console.log(bad ? `\n${bad} problem(s) found.` : '\nEverything looks good.');
   process.exit(bad ? 1 : 0);

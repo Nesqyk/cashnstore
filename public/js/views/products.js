@@ -1,3 +1,6 @@
+// CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
+//   Aredidon | PRODUCT: create, search, update, restock
+// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
 import { api } from '../api.js';
 import { h, peso, num, fmtDay, toast, openModal, field, input, withIcon, peso$, busy, showFieldErrors, setFieldError, debounce, confirmModal } from '../util.js';
 import { icon } from '../icons.js';

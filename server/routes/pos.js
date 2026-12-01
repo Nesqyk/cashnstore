@@ -17,6 +17,10 @@ router.get('/customers', can('pos.sell'), wrap(async (req, res) => {
   res.json({ customers: rows });
 }));
 
+// CLASS PARTS (checkout does several in one transaction):
+//   Catat    | SALE, SALE_ITEM: sp_create_sale, sp_add_sale_item (db/class/20_catat.sql)
+//   Aredidon | PRODUCT: stock goes down (no exact class routine for this step)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 // Checkout. Prices, discount and totals are always worked out here from the database;
 // the browser only says WHICH products and HOW MANY.
 router.post('/checkout', can('pos.sell'), wrap(async (req, res) => {

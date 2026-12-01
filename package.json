@@ -15,6 +15,7 @@
     "db:setup": "node scripts/db.js setup",
     "db:seed": "node scripts/db.js seed",
     "db:fresh": "node scripts/db.js fresh",
+    "db:routines": "node scripts/db.js routines",
     "check": "node scripts/check.js",
     "smoke": "node scripts/smoke.js"
   },

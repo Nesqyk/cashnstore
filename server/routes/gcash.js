@@ -11,6 +11,8 @@ async function settings(runner = { query }) {
   return (await runner.query('SELECT gcash_fee_percent, gcash_min_fee, gcash_min_float, gcash_target_float FROM store_settings WHERE id = 1')).rows[0];
 }
 
+// RELATED TO CLASS PART: Tabornal | GCASH_TXN. No exact class routine.
+// Today's totals, float and drawer cash.
 router.get('/summary', can('gcash.view'), wrap(async (req, res) => {
   const [st, bal, today] = await Promise.all([
     settings(),
@@ -39,6 +41,9 @@ router.get('/analytics', can('gcash.view'), wrap(async (req, res) => {
   res.json(rows[0].data);
 }));
 
+// CLASS PART: Tabornal | GCASH_TXN | READ
+// Class routine: fn_get_gcash_history  (db/class/30_tabornal.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.get('/', can('gcash.view'), wrap(async (req, res) => {
   const { size, page, offset } = paging(req.query, 10);
   const where = []; const params = [];
@@ -85,6 +90,8 @@ router.get('/quote', can('gcash.transact'), wrap(async (req, res) => {
   });
 }));
 
+// RELATED TO CLASS PART: Tabornal | GCASH_TXN. No exact class routine.
+// Shows one transaction.
 router.get('/:id(\\d+)', can('gcash.view'), wrap(async (req, res) => {
   const { rows } = await query(
     `SELECT g.id, g.gc_no, g.type, g.customer_name, g.gcash_number, g.amount, g.fee, g.fee_mode, g.reference, g.status, g.station, g.created_at,
@@ -95,6 +102,9 @@ router.get('/:id(\\d+)', can('gcash.view'), wrap(async (req, res) => {
   res.json({ transaction: t, effects: effects(t.type, Number(t.amount), Number(t.fee), t.fee_mode) });
 }));
 
+// CLASS PART: Tabornal | GCASH_TXN | CREATE
+// Class routine: sp_record_cash_in, sp_record_cash_out  (db/class/30_tabornal.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.post('/', can('gcash.transact'), wrap(async (req, res) => {
   const type = oneOf(req.body.type, ['cash_in', 'cash_out'], { field: 'type' });
   const amount = money(req.body.amount, { min: 1, max: 50000, field: 'amount' });

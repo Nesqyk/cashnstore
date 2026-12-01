@@ -69,6 +69,25 @@ const section = (t) => console.log(`\n${t}`);
   r = await owner.get('/api/inventory/alerts'); ok(r.data.items.length === r.data.summary.out + r.data.summary.low && r.data.items.every((i) => i.suggested_qty > 0), 'inventory alerts add up');
   r = await owner.get('/api/inventory/restock-order.csv'); ok(r.status === 200 && /^Supplier,Product/.test(r.data), 'restock order CSV');
   r = await owner.get('/api/inventory/restocks'); ok(r.data.restocks.length > 0, 'recent restocks');
+  // low-stock alert records (stored routines)
+  const A = '/api/inventory/alert-records';
+  r = await owner.post('/api/products', { name: 'Smoke Alert Item', price: 10, stock_qty: 2, reorder_level: 5, unit: 'pcs' }); const lowId = r.data.id;
+  r = await cashier.post(A, { product_id: pid }); ok(r.status === 400 && /no alert needed/.test(r.data.error), 'no alert for a well-stocked product', JSON.stringify(r.data));
+  r = await cashier.post(A, { product_id: 999999 }); ok(r.status === 404, 'alert for unknown product is 404', r.status);
+  r = await cashier.post(A, { product_id: lowId }); ok(r.status === 201 && r.data.alert_id > 0, 'raise alert', JSON.stringify(r.data)); const aid = r.data.alert_id;
+  r = await cashier.post(A, { product_id: lowId }); ok(r.status === 400 && /already has an OPEN alert/.test(r.data.error), 'one open alert per product', JSON.stringify(r.data));
+  r = await cashier.get(`${A}?status=OPEN`); ok(r.data.alerts.some((a) => a.alert_id === aid && a.product_name === 'Smoke Alert Item' && a.stock_quantity === 2), 'open alerts list');
+  r = await cashier.get(`${A}?status=PENDING`); ok(r.status === 400, 'bad alert status rejected', r.status);
+  r = await owner.post(`${A}/${aid}/resolve`); ok(r.status === 400 && /still low/.test(r.data.error), 'cannot resolve while low', JSON.stringify(r.data));
+  r = await cashier.post(`${A}/${aid}/resolve`, { force: true }); ok(r.status === 403, 'cashier cannot force resolve', r.status);
+  r = await owner.del(`${A}/${aid}`); ok(r.status === 400 && /still OPEN/.test(r.data.error), 'cannot delete an open alert', JSON.stringify(r.data));
+  await cashier.post(`/api/products/${lowId}/restock`, { quantity: 30, unit_cost: 0 });
+  r = await cashier.post(`${A}/${aid}/resolve`); ok(r.status === 200, 'resolve after restock', JSON.stringify(r.data));
+  r = await cashier.post(`${A}/${aid}/resolve`); ok(r.status === 400 && /already resolved/.test(r.data.error), 'cannot resolve twice');
+  r = await cashier.del(`${A}/${aid}`); ok(r.status === 403 && /Access denied/.test(r.data.error), 'cashier cannot delete alerts', JSON.stringify(r.data));
+  r = await owner.del(`${A}/${aid}`); ok(r.status === 200, 'owner deletes resolved alert', JSON.stringify(r.data));
+  r = await owner.del(`${A}/${aid}`); ok(r.status === 404, 'deleted alert is gone', r.status);
+  await owner.post(`/api/products/${lowId}/archive`, { active: false });
   r = await owner.get('/api/categories'); ok(r.data.categories.length === 8, '8 categories');
   r = await owner.get('/api/suppliers'); ok(r.data.suppliers.length === 4, '4 suppliers');
 

@@ -7,17 +7,25 @@
 -- Small helpers
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION store_tz() RETURNS text LANGUAGE sql STABLE AS
-$$ SELECT timezone FROM store_settings WHERE id = 1 $$;
+$$
+    -- PART: Shared (Group 7) | supporting function (app)
+ SELECT timezone FROM store_settings WHERE id = 1 $$;
 
 CREATE OR REPLACE FUNCTION store_today() RETURNS date LANGUAGE sql STABLE AS
-$$ SELECT (now() AT TIME ZONE store_tz())::date $$;
+$$
+    -- PART: Shared (Group 7) | supporting function (app)
+ SELECT (now() AT TIME ZONE store_tz())::date $$;
 
 CREATE OR REPLACE FUNCTION pct_change(cur numeric, prev numeric) RETURNS numeric LANGUAGE sql IMMUTABLE AS
-$$ SELECT CASE WHEN prev IS NULL OR prev = 0 THEN NULL ELSE round((cur - prev) / prev * 100, 1) END $$;
+$$
+    -- PART: Shared (Group 7) | supporting function (app)
+ SELECT CASE WHEN prev IS NULL OR prev = 0 THEN NULL ELSE round((cur - prev) / prev * 100, 1) END $$;
 
 -- Start and end (local dates, inclusive) for a period code used by the reports.
 --   today | week (last 7 days) | month (this calendar month) | 30d (last 30 days)
 CREATE OR REPLACE FUNCTION period_range(p text, OUT d_from date, OUT d_to date) LANGUAGE plpgsql STABLE AS $$
+    -- PART: Shared (Group 7) | supporting function (app)
+
 BEGIN
   d_to := store_today();
   IF p = 'today' THEN d_from := d_to;
@@ -31,6 +39,8 @@ END $$;
 CREATE OR REPLACE FUNCTION sales_in(d_from date, d_to date)
 RETURNS TABLE (id bigint, lts timestamp, total numeric, payment_method text, user_id integer)
 LANGUAGE sql STABLE AS $$
+    -- PART: Catat | supporting function (app)
+
   SELECT s.id, (s.created_at AT TIME ZONE store_tz()), s.total, s.payment_method, s.user_id
   FROM sales s
   WHERE s.status = 'completed'
@@ -40,6 +50,8 @@ $$;
 
 -- Money in the GCash wallet: opening + cash outs received - cash ins sent + GCash QR sales
 CREATE OR REPLACE FUNCTION gcash_float() RETURNS numeric LANGUAGE sql STABLE AS $$
+    -- PART: Tabornal | supporting function (app)
+
   SELECT st.gcash_opening_float
        + COALESCE((SELECT sum(CASE WHEN type = 'cash_out' THEN amount ELSE -amount END)
                    FROM gcash_transactions WHERE status = 'completed'), 0)
@@ -50,6 +62,8 @@ $$;
 -- Cash in the drawer: opening + cash sales + GCash cash-in collected - GCash cash-out paid
 -- - cash paid to suppliers for restocks
 CREATE OR REPLACE FUNCTION drawer_cash() RETURNS numeric LANGUAGE sql STABLE AS $$
+    -- PART: Shared (Group 7) | supporting function (app)
+
   SELECT st.drawer_opening_cash
        + COALESCE((SELECT sum(total) FROM sales WHERE status = 'completed' AND payment_method = 'cash'), 0)
        + COALESCE((SELECT sum(CASE WHEN type = 'cash_in' THEN amount + fee ELSE -(amount - fee) END)
@@ -62,6 +76,8 @@ $$;
 -- Owner dashboard: today at a glance, week chart, running low, recent sales
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION dashboard_owner() RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Shared (Group 7) | supporting function (app)
+
 DECLARE
   tz text := store_tz();
   today date := store_today();
@@ -107,6 +123,8 @@ END $$;
 -- Owner dashboard "Analytics" section (7 days / 30 days / today)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION analytics_overview(p_days integer DEFAULT 7) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Shared (Group 7) | supporting function (app)
+
 DECLARE
   d_end   date := store_today();
   d_start date := store_today() - (GREATEST(p_days, 1) - 1);
@@ -193,6 +211,8 @@ END $$;
 -- p_user NULL = whole store; a user id = only that person's sales.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION analytics_sales_today(p_user integer DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Catat | supporting function (app)
+
 DECLARE
   today date := store_today();
   now_local timestamp := now() AT TIME ZONE store_tz();
@@ -251,6 +271,8 @@ END $$;
 -- Cashier dashboard: "my shift" numbers
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION dashboard_cashier(p_user integer) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Shared (Group 7) | supporting function (app)
+
 DECLARE
   today date := store_today();
   now_local timestamp := now() AT TIME ZONE store_tz();
@@ -301,6 +323,8 @@ END $$;
 -- Products route strip
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION analytics_products() RETURNS jsonb LANGUAGE sql STABLE AS $$
+    -- PART: Aredidon | supporting function (app)
+
   SELECT jsonb_build_object(
     'total',   (SELECT count(*) FROM products WHERE is_active),
     'healthy', (SELECT count(*) FROM products WHERE is_active AND stock_qty > reorder_level),
@@ -337,6 +361,8 @@ $$;
 -- Inventory route strip: days of stock left and stock-outs per week
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION analytics_inventory() RETURNS jsonb LANGUAGE sql STABLE AS $$
+    -- PART: Aredidon | supporting function (app)
+
   WITH rate AS (
     SELECT si.product_id, sum(si.qty)::numeric / 14 AS per_day
     FROM sale_items si JOIN sales s ON s.id = si.sale_id
@@ -372,6 +398,8 @@ $$;
 -- GCash route strip
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION analytics_gcash() RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Tabornal | supporting function (app)
+
 DECLARE
   today date := store_today();
   last_hour integer := GREATEST(extract(hour FROM now() AT TIME ZONE store_tz())::int, 11);
@@ -412,6 +440,8 @@ END $$;
 -- Staff route strip
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION analytics_staff() RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Aredidon | supporting function (app)
+
 DECLARE
   today date := store_today();
   res jsonb;
@@ -441,6 +471,8 @@ END $$;
 -- Reports
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION report_overview() RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Shared (Group 7) | supporting function (app)
+
 DECLARE
   today date := store_today();
   res jsonb;
@@ -470,6 +502,8 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION report_sales(p_period text DEFAULT '30d') RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Catat | supporting function (app)
+
 DECLARE
   r record;
   n integer;
@@ -513,6 +547,8 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION report_inventory() RETURNS jsonb LANGUAGE sql STABLE AS $$
+    -- PART: Aredidon | supporting function (app)
+
   SELECT jsonb_build_object(
     'stock_value', COALESCE((SELECT sum(stock_qty * cost) FROM products WHERE is_active), 0),
     'products', (SELECT count(*) FROM products WHERE is_active),
@@ -533,6 +569,8 @@ CREATE OR REPLACE FUNCTION report_inventory() RETURNS jsonb LANGUAGE sql STABLE 
 $$;
 
 CREATE OR REPLACE FUNCTION report_gcash(p_period text DEFAULT '30d') RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+    -- PART: Tabornal | supporting function (app)
+
 DECLARE
   r record;
   res jsonb;
@@ -580,3 +618,27 @@ BEGIN
   ) INTO res;
   RETURN res;
 END $$;
+
+-- ---------------------------------------------------------------------------
+-- Owners, shown in pgAdmin as each function's Comment. These are supporting functions:
+-- none of them is one of the members' submitted Stored Routines.
+-- ---------------------------------------------------------------------------
+COMMENT ON FUNCTION analytics_products IS 'Aredidon | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION analytics_staff IS 'Aredidon | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION analytics_inventory IS 'Aredidon | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION report_inventory IS 'Aredidon | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION analytics_sales_today IS 'Catat | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION report_sales IS 'Catat | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION sales_in IS 'Catat | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION analytics_gcash IS 'Tabornal | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION report_gcash IS 'Tabornal | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION gcash_float IS 'Tabornal | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION dashboard_owner IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION dashboard_cashier IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION analytics_overview IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION report_overview IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION drawer_cash IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION store_tz IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION store_today IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION pct_change IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';
+COMMENT ON FUNCTION period_range IS 'Shared (Group 7) | supporting function (app) | not a submitted routine';

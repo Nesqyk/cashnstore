@@ -1,3 +1,6 @@
+// CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
+//   Catat | SALE, SALE_ITEM: sales history and receipt items. A refund is not "void sale".
+// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
 import { api } from '../api.js';
 import { h, peso, num, fmtTime, fmtDate, fmtDateTime, toast, openModal, field, input, withIcon, busy, showFieldErrors, setFieldError, debounce, hourLabel, delta } from '../util.js';
 import { icon } from '../icons.js';

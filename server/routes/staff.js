@@ -33,6 +33,9 @@ const LIST_SQL = `
   ) t ON true
   WHERE r.code <> 'owner'`;
 
+// CLASS PART: Aredidon | USER_ACCOUNT | READ
+// Class routine: fn_view_staff_accounts  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.get('/', wrap(async (req, res) => {
   const params = []; let extra = '';
   if (req.query.q) {
@@ -48,12 +51,17 @@ router.get('/analytics', wrap(async (req, res) => {
   res.json(rows[0].data);
 }));
 
+// RELATED TO CLASS PART: Aredidon | USER_ACCOUNT. No exact class routine.
+// Shows one account (fn_view_staff_accounts returns a list).
 router.get('/:id(\\d+)', wrap(async (req, res) => {
   const { rows } = await query(`${LIST_SQL} AND u.id = $1`, [parseInt(req.params.id, 10)]);
   if (!rows[0]) throw notFound('Staff member not found');
   res.json({ staff: rows[0] });
 }));
 
+// CLASS PART: Aredidon | USER_ACCOUNT | CREATE
+// Class routine: sp_add_staff_account  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.post('/', wrap(async (req, res) => {
   const d = {
     username: username(req.body.username),
@@ -96,6 +104,9 @@ async function mustBeStaff(client, id) {
   return u;
 }
 
+// CLASS PART: Aredidon | USER_ACCOUNT | UPDATE
+// Class routine: sp_update_staff_account  (db/class/10_aredidon.sql)
+// NOT CALLED: this endpoint uses its own SQL on the app's tables.
 router.put('/:id(\\d+)', wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const d = {
@@ -125,6 +136,8 @@ router.put('/:id(\\d+)', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// RELATED TO CLASS PART: Aredidon | USER_ACCOUNT. No exact class routine.
+// Sends a password reset code. (The app has no endpoint for sp_delete_staff_account.)
 // "Send reset link": we email a 6-digit code the person can enter on the Forgot password screen.
 router.post('/:id(\\d+)/send-reset', wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
@@ -141,6 +154,8 @@ router.post('/:id(\\d+)/send-reset', wrap(async (req, res) => {
   res.json({ ok: true, sent_to: u.email });
 }));
 
+// RELATED TO CLASS PART: Aredidon | USER_ACCOUNT. No exact class routine.
+// Sets a temporary password.
 // "Create temporary PIN": a one-time password the owner reads out; they must change it at next sign-in.
 router.post('/:id(\\d+)/temp-password', wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);

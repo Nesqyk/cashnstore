@@ -7,9 +7,12 @@
 //   npm run db:init    ONE STEP: creates the database itself (and .env if missing), then loads schema + demo data
 //                      npm run db:init -- --no-seed   empty store, no demo data
 //                      npm run db:init -- --force     wipe and reload if the database already has CashNStore tables
+//   npm run db:routines  the class activity: schema "cashnstore" with every member's stored routines
+//                        (db/class/). Safe to re-run; one transaction. Needs the CREATEROLE right.
 //
 // You can also run the same files by hand in pgAdmin's Query Tool, in this order:
-//   db/00_reset.sql (optional), db/01_schema.sql, db/02_rbac.sql, db/03_functions.sql, db/04_demo_seed.sql
+//   db/00_reset.sql (optional), db/01_schema.sql, db/02_rbac.sql, db/03_functions.sql,
+//   db/05_inventory_alerts.sql, db/04_demo_seed.sql
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -21,10 +24,12 @@ const ENV_FILE = path.join(ROOT, '.env');
 
 const FILES = {
   reset: ['00_reset.sql'],
-  setup: ['01_schema.sql', '02_rbac.sql', '03_functions.sql'],
+  setup: ['01_schema.sql', '02_rbac.sql', '03_functions.sql', '05_inventory_alerts.sql'],
   seed: ['04_demo_seed.sql'],
 };
 FILES.fresh = [...FILES.reset, ...FILES.setup, ...FILES.seed];
+FILES.routines = ['00_tables.sql', '01_security_base.sql', '10_aredidon.sql', '20_catat.sql',
+  '30_tabornal.sql', '40_sasutil.sql', '90_security_encapsulation.sql'].map((f) => `class/${f}`);
 
 const maskUrl = (u) => u.replace(/:[^:@/]*@/, ':****@');
 
@@ -184,7 +189,7 @@ async function main() {
     return;
   }
   if (!FILES[cmd]) {
-    console.error('Usage: node scripts/db.js <init|reset|setup|seed|fresh>');
+    console.error('Usage: node scripts/db.js <init|reset|setup|seed|fresh|routines>');
     process.exit(1);
   }
   const config = require('../server/config');
@@ -203,8 +208,12 @@ async function main() {
     console.error('Check that PostgreSQL is running and that the database exists. Or let the script create it for you:  npm run db:init');
     process.exit(1);
   }
+  // the class routines go in all together or not at all
+  const atomic = cmd === 'routines';
   try {
+    if (atomic) await client.query('BEGIN');
     await runFiles(client, FILES[cmd]);
+    if (atomic) await client.query('COMMIT');
     if (cmd === 'fresh' || cmd === 'seed') printLogins();
   } catch (err) {
     console.error(`\nFailed: ${err.message}`);

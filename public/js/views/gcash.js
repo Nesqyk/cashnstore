@@ -1,3 +1,6 @@
+// CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
+//   Tabornal | GCASH_TXN: record cash in and cash out, view history
+// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
 import { api } from '../api.js';
 import { h, peso, num, fmtTime, fmtDate, fmtDateTime, fmtDay, fmtWeekday, toast, field, input, withIcon, peso$, busy, showFieldErrors, debounce, hourLabel, delta } from '../util.js';
 import { icon } from '../icons.js';
