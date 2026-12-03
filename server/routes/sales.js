@@ -1,26 +1,30 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { query, tx } = require('../db');
-const { wrap, bad, notFound, text, paging, oneOf, toCsv } = require('../lib/http');
+const { wrap, bad, notFound, text, int, paging, oneOf, toCsv } = require('../lib/http');
 const { can, hasPerm } = require('../middleware/auth');
 const { audit } = require('../lib/audit');
+const { routine } = require('../lib/routine');
 const { loadReceipt } = require('../lib/receipt');
 
 const router = express.Router();
 
-// Build the WHERE clause for the sales list. Cashiers only ever see their own sales.
+// Build the sales list query. fn_view_sales picks the sales by date and cashier; the rest filters on top.
+// Cashiers only ever see their own sales.
 function salesFilter(req) {
   const where = []; const params = [];
   const add = (v) => { params.push(v); return `$${params.length}`; };
-  if (!hasPerm(req, 'sales.view_all')) where.push(`s.user_id = ${add(req.user.id)}`);
-  else if (req.query.user) where.push(`s.user_id = ${add(parseInt(req.query.user, 10) || 0)}`);
-
   const period = req.query.period || 'week';
+  let from = 'NULL::date'; let to = 'NULL::date';
   if (period !== 'all') {
     oneOf(period, ['today', 'week', 'month', '30d'], { field: 'period' });
     const n = add(period);
-    where.push(`(s.created_at AT TIME ZONE store_tz())::date BETWEEN (SELECT d_from FROM period_range(${n})) AND (SELECT d_to FROM period_range(${n}))`);
+    from = `(SELECT d_from FROM period_range(${n}))`; to = `(SELECT d_to FROM period_range(${n}))`;
   }
+  const user = !hasPerm(req, 'sales.view_all') ? req.user.id : req.query.user ? parseInt(req.query.user, 10) || 0 : null;
+  const source = `FROM fn_view_sales(${from}, ${to}, ${add(user)}::integer) f
+    JOIN sales s ON s.id = f.sale_id JOIN users u ON u.id = s.user_id LEFT JOIN customers cu ON cu.id = s.customer_id`;
+
   if (req.query.method) where.push(`s.payment_method = ${add(oneOf(req.query.method, ['cash', 'gcash', 'utang'], { field: 'method' }))}`);
   if (req.query.status) where.push(`s.status = ${add(oneOf(req.query.status, ['completed', 'refunded'], { field: 'status' }))}`);
   if (req.query.q) {
@@ -29,29 +33,26 @@ function salesFilter(req) {
     where.push(`(lower(s.sale_no) LIKE ${n} OR lower(COALESCE(cu.name, '')) LIKE ${n}
                  OR EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id = s.id AND lower(si.product_name) LIKE ${n}))`);
   }
-  return { w: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
+  return { source, w: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
 }
 
-const FROM = `FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers cu ON cu.id = s.customer_id`;
-
 // CLASS PART: Catat | SALE | READ
-// Class routine: fn_view_sales  (db/class/20_catat.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: fn_view_sales  (app version in db/07_catat_routines.sql)
 router.get('/', can('sales.view_own', 'sales.view_all'), wrap(async (req, res) => {
   const { size, page, offset } = paging(req.query, 10);
-  const { w, params } = salesFilter(req);
+  const { source, w, params } = salesFilter(req);
   const [rows, sum] = await Promise.all([
     query(
       `SELECT s.id, s.sale_no, s.payment_method, s.total, s.discount, s.status, s.created_at,
               u.id AS cashier_id, u.full_name AS cashier, u.avatar_key AS cashier_avatar, cu.name AS customer,
               (SELECT count(*)::int FROM sale_items si WHERE si.sale_id = s.id) AS item_count,
               (SELECT string_agg(si.product_name, ', ' ORDER BY si.id) FROM (SELECT * FROM sale_items WHERE sale_id = s.id ORDER BY id LIMIT 2) si) AS preview
-       ${FROM} ${w} ORDER BY s.created_at DESC, s.id DESC LIMIT ${size} OFFSET ${offset}`, params),
+       ${source} ${w} ORDER BY s.created_at DESC, s.id DESC LIMIT ${size} OFFSET ${offset}`, params),
     query(
       `SELECT count(*)::int AS n,
               COALESCE(sum(s.total) FILTER (WHERE s.status = 'completed'), 0) AS total,
               count(*) FILTER (WHERE s.status = 'refunded')::int AS refunded
-       ${FROM} ${w}`, params),
+       ${source} ${w}`, params),
   ]);
   res.json({ sales: rows.rows, total: sum.rows[0].n, sum_total: sum.rows[0].total, refunded: sum.rows[0].refunded, page, size });
 }));
@@ -62,21 +63,21 @@ router.get('/analytics', can('sales.view_own', 'sales.view_all'), wrap(async (re
   res.json({ ...rows[0].data, scope: forUser ? 'own' : 'store' });
 }));
 
-// RELATED TO CLASS PART: Catat | SALE. No exact class routine.
+// CLASS PART: Catat | SALE | READ
+// CALLS: fn_view_sales  (app version in db/07_catat_routines.sql)
 // Downloads the sales list as CSV.
 router.get('/export.csv', can('sales.view_all'), wrap(async (req, res) => {
-  const { w, params } = salesFilter(req);
+  const { source, w, params } = salesFilter(req);
   const { rows } = await query(
     `SELECT s.sale_no, s.created_at, u.full_name AS cashier, s.payment_method, cu.name AS customer, s.subtotal, s.discount, s.total, s.status
-     ${FROM} ${w} ORDER BY s.created_at DESC LIMIT 5000`, params);
+     ${source} ${w} ORDER BY s.created_at DESC LIMIT 5000`, params);
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="sales.csv"' });
   res.send(toCsv(['Sale', 'Date', 'Cashier', 'Payment', 'Customer', 'Subtotal', 'Discount', 'Total', 'Status'],
     rows.map((r) => [r.sale_no, r.created_at, r.cashier, r.payment_method, r.customer, r.subtotal, r.discount, r.total, r.status])));
 }));
 
 // CLASS PART: Catat | SALE_ITEM | READ
-// Class routine: fn_view_sale_items  (db/class/20_catat.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: fn_view_sale_items (through lib/receipt.js)  (app version in db/07_catat_routines.sql)
 router.get('/:id(\\d+)', can('sales.view_own', 'sales.view_all'), wrap(async (req, res) => {
   const data = await loadReceipt(parseInt(req.params.id, 10));
   // A cashier asking for someone else's sale gets the same "not found" as a missing one.
@@ -87,6 +88,59 @@ router.get('/:id(\\d+)', can('sales.view_own', 'sales.view_all'), wrap(async (re
 
 // RELATED TO CLASS PART: Catat | SALE (also changes Aredidon's PRODUCT stock). No exact class routine.
 // A refund keeps the sale. This is NOT sp_void_sale, which deletes it.
+// ---- changing a saved sale: Owner only, checked again inside each routine ------------------------
+async function checkPin(pin) {
+  const st = (await query('SELECT owner_pin_hash FROM store_settings WHERE id = 1')).rows[0];
+  if (st.owner_pin_hash && (!/^\d{4}$/.test(pin) || !(await bcrypt.compare(pin, st.owner_pin_hash)))) {
+    throw bad('Wrong owner PIN', { pin: 'Wrong PIN' });
+  }
+}
+async function itemOfSale(client, saleId, itemId) {
+  const r = await client.query('SELECT id FROM sale_items WHERE id = $1 AND sale_id = $2', [itemId, saleId]);
+  if (!r.rows[0]) throw notFound('That item is not on this sale');
+}
+
+// CLASS PART: Catat | SALE | DELETE
+// CALLS: sp_void_sale  (app version in db/07_catat_routines.sql)
+// Void: removes the sale from history and returns its stock. Not the same as a refund.
+router.post('/:id(\\d+)/void', can('sales.refund'), wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  await checkPin(typeof req.body.pin === 'string' ? req.body.pin : '');
+  await tx(async (c) => {
+    const s = (await c.query('SELECT sale_no, total FROM sales WHERE id = $1', [id])).rows[0];
+    await routine('CALL sp_void_sale($1, $2)', [req.user.id, id], c);
+    await audit(c, req.user.id, 'sale.void', 'sale', id, { sale_no: s.sale_no, total: s.total });
+  });
+  res.json({ ok: true });
+}));
+
+// CLASS PART: Catat | SALE_ITEM | UPDATE
+// CALLS: sp_update_sale_item_qty (which calls sp_recalculate_sale_total)  (app version in db/07_catat_routines.sql)
+router.put('/:id(\\d+)/items/:itemId(\\d+)', can('sales.refund'), wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const itemId = parseInt(req.params.itemId, 10);
+  const qty = int(req.body.qty, { min: 1, max: 1000, field: 'qty' });
+  await tx(async (c) => {
+    await itemOfSale(c, id, itemId);
+    await routine('CALL sp_update_sale_item_qty($1, $2, 0, $3)', [itemId, qty, req.user.id], c);
+    await audit(c, req.user.id, 'sale.item_qty', 'sale', id, { item: itemId, qty });
+  });
+  res.json({ ok: true });
+}));
+
+// CLASS PART: Catat | SALE_ITEM | DELETE
+// CALLS: sp_remove_sale_item (which calls sp_recalculate_sale_total)  (app version in db/07_catat_routines.sql)
+router.delete('/:id(\\d+)/items/:itemId(\\d+)', can('sales.refund'), wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const itemId = parseInt(req.params.itemId, 10);
+  await tx(async (c) => {
+    await itemOfSale(c, id, itemId);
+    await routine('CALL sp_remove_sale_item($1, 0, $2)', [itemId, req.user.id], c);
+    await audit(c, req.user.id, 'sale.item_remove', 'sale', id, { item: itemId });
+  });
+  res.json({ ok: true });
+}));
+
 // Refund a whole sale: needs the permission, and the owner PIN when one is set.
 router.post('/:id(\\d+)/refund', can('sales.refund'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);

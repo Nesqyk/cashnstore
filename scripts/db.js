@@ -12,7 +12,7 @@
 //
 // You can also run the same files by hand in pgAdmin's Query Tool, in this order:
 //   db/00_reset.sql (optional), db/01_schema.sql, db/02_rbac.sql, db/03_functions.sql,
-//   db/05_inventory_alerts.sql, db/04_demo_seed.sql
+//   db/05_inventory_alerts.sql, db/06..08 (member routines), db/04_demo_seed.sql
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -24,7 +24,8 @@ const ENV_FILE = path.join(ROOT, '.env');
 
 const FILES = {
   reset: ['00_reset.sql'],
-  setup: ['01_schema.sql', '02_rbac.sql', '03_functions.sql', '05_inventory_alerts.sql'],
+  setup: ['01_schema.sql', '02_rbac.sql', '03_functions.sql', '05_inventory_alerts.sql',
+    '06_aredidon_routines.sql', '07_catat_routines.sql', '08_tabornal_routines.sql'],
   seed: ['04_demo_seed.sql'],
 };
 FILES.fresh = [...FILES.reset, ...FILES.setup, ...FILES.seed];

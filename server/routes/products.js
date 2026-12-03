@@ -3,6 +3,7 @@ const { query, tx } = require('../db');
 const { wrap, bad, notFound, text, money, int, paging } = require('../lib/http');
 const { can } = require('../middleware/auth');
 const { audit } = require('../lib/audit');
+const { routine } = require('../lib/routine');
 
 const router = express.Router();
 
@@ -31,13 +32,13 @@ function readBody(body, { partial = false } = {}) {
 }
 
 // CLASS PART: Aredidon | PRODUCT | READ
-// Class routine: fn_search_products  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: fn_search_products  (app version in db/06_aredidon_routines.sql)
 // ---- list for the Products screen ---------------------------------------------------------
 router.get('/', can('products.view'), wrap(async (req, res) => {
   const { size, page, offset } = paging(req.query, 12);
-  const where = []; const params = [];
+  const where = []; const params = [String(req.query.q || '').trim() || null];   // $1: fn_search_products
   const add = (v) => { params.push(v); return `$${params.length}`; };
+  const from = 'FROM fn_search_products($1) f JOIN products p ON p.id = f.product_id';
 
   const status = req.query.status || 'active';
   if (status === 'active') where.push('p.is_active');
@@ -45,11 +46,6 @@ router.get('/', can('products.view'), wrap(async (req, res) => {
   else if (status === 'low') where.push(`p.is_active AND p.stock_qty > 0 AND p.stock_qty <= p.reorder_level`);
   else if (status === 'out') where.push(`p.is_active AND p.stock_qty = 0`);
   if (req.query.category) where.push(`p.category_id = ${add(parseInt(req.query.category, 10) || 0)}`);
-  if (req.query.q) {
-    const like = `%${String(req.query.q).trim().toLowerCase().replace(/[%_]/g, '')}%`;
-    const n = add(like);
-    where.push(`(lower(p.name) LIKE ${n} OR lower(p.description) LIKE ${n} OR p.barcode LIKE ${n})`);
-  }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const sorts = {
     name: 'lower(p.name)', price: 'p.price DESC', stock: 'p.stock_qty ASC, lower(p.name)', newest: 'p.id DESC',
@@ -58,9 +54,9 @@ router.get('/', can('products.view'), wrap(async (req, res) => {
 
   const [rows, count, counts] = await Promise.all([
     query(
-      `SELECT ${LIST_COLS} FROM products p LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN suppliers s ON s.id = p.supplier_id
+      `SELECT ${LIST_COLS} ${from} LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN suppliers s ON s.id = p.supplier_id
        ${w} ORDER BY ${order} LIMIT ${size} OFFSET ${offset}`, params),
-    query(`SELECT count(*)::int AS n FROM products p ${w}`, params),
+    query(`SELECT count(*)::int AS n ${from} ${w}`, params),
     query(`SELECT count(*) FILTER (WHERE is_active)::int AS active,
                   count(*) FILTER (WHERE is_active AND stock_qty > 0 AND stock_qty <= reorder_level)::int AS low,
                   count(*) FILTER (WHERE is_active AND stock_qty = 0)::int AS out,
@@ -70,14 +66,13 @@ router.get('/', can('products.view'), wrap(async (req, res) => {
 }));
 
 // CLASS PART: Aredidon | PRODUCT | READ
-// Class routine: fn_search_products  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: fn_search_products  (app version in db/06_aredidon_routines.sql)
 // Everything the register needs in one call (active products only).
 router.get('/pos', can('pos.sell'), wrap(async (req, res) => {
   const [products, categories, st] = await Promise.all([
     query(`SELECT p.id, p.name, p.description, p.price, p.stock_qty, p.reorder_level, p.unit, p.image_url, p.barcode,
                   p.category_id, c.name AS category, ${STATUS_SQL} AS stock_status
-           FROM products p LEFT JOIN categories c ON c.id = p.category_id
+           FROM fn_search_products(NULL) f JOIN products p ON p.id = f.product_id LEFT JOIN categories c ON c.id = p.category_id
            WHERE p.is_active ORDER BY lower(p.name)`),
     query('SELECT id, name FROM categories ORDER BY sort_order, name'),
     query('SELECT discount_percent FROM store_settings WHERE id = 1'),
@@ -122,28 +117,20 @@ router.get('/:id(\\d+)', can('products.view'), wrap(async (req, res) => {
 }));
 
 // CLASS PART: Aredidon | PRODUCT | CREATE
-// Class routine: sp_add_product  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: sp_add_product  (app version in db/06_aredidon_routines.sql)
 // ---- create / edit / archive ---------------------------------------------------------------
 router.post('/', can('products.manage'), wrap(async (req, res) => {
   const d = readBody(req.body);
   const product = await tx(async (c) => {
     let row;
     try {
-      row = (await c.query(
-        `INSERT INTO products (name, description, barcode, category_id, supplier_id, price, cost, stock_qty, reorder_level, unit, image_url)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-        [d.name, d.description, d.barcode, d.category_id, d.supplier_id, d.price, d.cost, d.stock_qty, d.reorder_level, d.unit, d.image_url]
-      )).rows[0];
+      const r = await routine('CALL sp_add_product($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9,$10,$11,$12)',
+        [d.name, d.price, d.stock_qty, d.reorder_level, d.description, d.barcode, d.category_id, d.supplier_id, d.cost, d.unit, d.image_url, req.user.id], c);
+      row = { id: r.rows[0].p_product_id };
     } catch (err) {
       if (err.code === '23505') throw bad('That barcode is already used by another product', { barcode: 'Already used' });
       if (err.code === '23503') throw bad('Pick a valid category or supplier');
       throw err;
-    }
-    if (d.stock_qty > 0) {
-      await c.query(
-        `INSERT INTO stock_movements (product_id, user_id, kind, qty_change, ref_type, note) VALUES ($1,$2,'adjustment',$3,'product','Starting stock')`,
-        [row.id, req.user.id, d.stock_qty]);
     }
     await audit(c, req.user.id, 'product.create', 'product', row.id, { name: d.name });
     return row;
@@ -152,17 +139,14 @@ router.post('/', can('products.manage'), wrap(async (req, res) => {
 }));
 
 // CLASS PART: Aredidon | PRODUCT | UPDATE
-// Class routine: sp_update_product  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: sp_update_product  (app version in db/06_aredidon_routines.sql)
 router.put('/:id(\\d+)', can('products.manage'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const d = readBody(req.body, { partial: true });
   try {
-    const { rowCount } = await query(
-      `UPDATE products SET name=$1, description=$2, barcode=$3, category_id=$4, supplier_id=$5, price=$6, cost=$7,
-              reorder_level=$8, unit=$9, image_url=$10, updated_at=now() WHERE id=$11`,
-      [d.name, d.description, d.barcode, d.category_id, d.supplier_id, d.price, d.cost, d.reorder_level, d.unit, d.image_url, id]);
-    if (!rowCount) throw notFound('Product not found');
+    // '' and 0 tell the routine to clear an optional field
+    await routine('CALL sp_update_product($1,$2,$3,NULL,$4,0,$5,$6,$7,$8,$9,$10,$11,$12)',
+      [id, d.name, d.price, d.reorder_level, d.description, d.barcode || '', d.category_id || 0, d.supplier_id || 0, d.cost, d.unit, d.image_url || '', req.user.id]);
   } catch (err) {
     if (err.code === '23505') throw bad('That barcode is already used by another product', { barcode: 'Already used' });
     if (err.code === '23503') throw bad('Pick a valid category or supplier');
@@ -185,8 +169,7 @@ router.post('/:id(\\d+)/archive', can('products.manage'), wrap(async (req, res) 
 }));
 
 // CLASS PART: Aredidon | PRODUCT | UPDATE
-// Class routine: sp_update_product (stock quantity)  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: sp_update_product  (app version in db/06_aredidon_routines.sql)
 // Manual stock fix (count was wrong, item broke, etc.)
 router.post('/:id(\\d+)/adjust', can('products.manage'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
@@ -197,18 +180,27 @@ router.post('/:id(\\d+)/adjust', can('products.manage'), wrap(async (req, res) =
     if (!cur) throw notFound('Product not found');
     const diff = newQty - cur.stock_qty;
     if (diff === 0) return;
-    await c.query('UPDATE products SET stock_qty = $1, updated_at = now() WHERE id = $2', [newQty, id]);
-    await c.query(
-      `INSERT INTO stock_movements (product_id, user_id, kind, qty_change, ref_type, note) VALUES ($1,$2,'adjustment',$3,'product',$4)`,
-      [id, req.user.id, diff, note]);
+    await routine('CALL sp_update_product($1,NULL,NULL,$2,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,$3,$4,$5,NULL,$6)',
+      [id, newQty, req.user.id, 'adjustment', 'product', note], c);
     await audit(c, req.user.id, 'product.adjust', 'product', id, { from: cur.stock_qty, to: newQty, note });
   });
   res.json({ ok: true });
 }));
 
+// CLASS PART: Aredidon | PRODUCT | DELETE
+// CALLS: sp_delete_product  (app version in db/06_aredidon_routines.sql)
+// Permanent delete: only for products with no sales or deliveries. Archive is the usual way.
+router.delete('/:id(\\d+)', can('products.manage'), wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  await tx(async (c) => {
+    await routine('CALL sp_delete_product($1, $2)', [req.user.id, id], c);
+    await audit(c, req.user.id, 'product.delete', 'product', id);
+  });
+  res.json({ ok: true });
+}));
+
 // CLASS PART: Aredidon | PRODUCT | UPDATE
-// Class routine: sp_update_product (restock)  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: sp_update_product  (app version in db/06_aredidon_routines.sql)
 // ---- restock ---------------------------------------------------------------------------------
 router.post('/:id(\\d+)/restock', can('inventory.restock'), wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
@@ -226,14 +218,11 @@ router.post('/:id(\\d+)/restock', can('inventory.restock'), wrap(async (req, res
        VALUES ($1,$2,$3,$4,$5,$6, COALESCE($7::date, store_today())) RETURNING id`,
       [id, supplierId, req.user.id, qty, unitCost, invoice, receivedOn])).rows[0];
     // The latest supplier cost becomes the product cost, so margins stay current.
-    const upd = (await c.query(
-      `UPDATE products SET stock_qty = stock_qty + $1, cost = $2, supplier_id = COALESCE($3, supplier_id), updated_at = now()
-       WHERE id = $4 RETURNING stock_qty`, [qty, unitCost, supplierId, id])).rows[0];
-    await c.query(
-      `INSERT INTO stock_movements (product_id, user_id, kind, qty_change, ref_type, ref_id, note) VALUES ($1,$2,'restock',$3,'restock',$4,$5)`,
-      [id, req.user.id, qty, r.id, invoice ? `Invoice ${invoice}` : 'Restock']);
+    const stockAfter = cur.stock_qty + qty;
+    await routine('CALL sp_update_product($1,NULL,NULL,$2,NULL,0,NULL,NULL,NULL,$3,$4,NULL,NULL,$5,$6,$7,$8,$9)',
+      [id, stockAfter, supplierId, unitCost, req.user.id, 'restock', 'restock', r.id, invoice ? `Invoice ${invoice}` : 'Restock'], c);
     await audit(c, req.user.id, 'product.restock', 'product', id, { qty, unitCost });
-    return { restock_id: r.id, stock_before: cur.stock_qty, stock_after: upd.stock_qty, total_cost: Math.round(qty * unitCost * 100) / 100 };
+    return { restock_id: r.id, stock_before: cur.stock_qty, stock_after: stockAfter, total_cost: Math.round(qty * unitCost * 100) / 100 };
   });
   res.status(201).json(result);
 }));

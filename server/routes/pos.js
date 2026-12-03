@@ -3,6 +3,7 @@ const { query, tx } = require('../db');
 const { wrap, bad, text, int, money, oneOf } = require('../lib/http');
 const { can } = require('../middleware/auth');
 const { audit } = require('../lib/audit');
+const { routine } = require('../lib/routine');
 const { loadReceipt } = require('../lib/receipt');
 
 const router = express.Router();
@@ -17,10 +18,9 @@ router.get('/customers', can('pos.sell'), wrap(async (req, res) => {
   res.json({ customers: rows });
 }));
 
-// CLASS PARTS (checkout does several in one transaction):
-//   Catat    | SALE, SALE_ITEM: sp_create_sale, sp_add_sale_item (db/class/20_catat.sql)
-//   Aredidon | PRODUCT: stock goes down (no exact class routine for this step)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CLASS PARTS: Catat | SALE, SALE_ITEM | CREATE (Aredidon's PRODUCT stock goes down inside it)
+// CALLS: sp_create_sale, then sp_add_sale_item per line, which calls sp_recalculate_sale_total
+//        (app versions in db/07_catat_routines.sql); a low item also calls Sasutil's sp_raise_inventory_alert
 // Checkout. Prices, discount and totals are always worked out here from the database;
 // the browser only says WHICH products and HOW MANY.
 router.post('/checkout', can('pos.sell'), wrap(async (req, res) => {
@@ -82,20 +82,14 @@ router.post('/checkout', can('pos.sell'), wrap(async (req, res) => {
     }
 
     const station = req.user.station || 'Register 1';
-    const s = (await c.query(
-      `INSERT INTO sales (user_id, customer_id, station, payment_method, subtotal, discount, discount_type, total, cash_received, change_given)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, sale_no`,
-      [req.user.id, customerId, station, method, subtotal, discount, discountType, total, cashReceived, change])).rows[0];
-
+    // open the sale, then add its items: each step is a stored routine, all in this one transaction
+    const opened = (await routine('CALL sp_create_sale($1,NULL,$2,$3,$4,$5,$6)',
+      [req.user.id, method, station, customerId, discountType, cashReceived], c)).rows[0];
     for (const { p, qty } of lines) {
-      await c.query(
-        `INSERT INTO sale_items (sale_id, product_id, product_name, description, qty, unit_price, unit_cost) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [s.id, p.id, p.name, p.description, qty, p.price, p.cost]);
-      await c.query('UPDATE products SET stock_qty = stock_qty - $1, updated_at = now() WHERE id = $2', [qty, p.id]);
-      await c.query(
-        `INSERT INTO stock_movements (product_id, user_id, kind, qty_change, ref_type, ref_id, note) VALUES ($1,$2,'sale',$3,'sale',$4,$5)`,
-        [p.id, req.user.id, -qty, s.id, s.sale_no]);
+      await routine('CALL sp_add_sale_item($1,$2,$3,NULL)', [opened.p_sale_id, p.id, qty], c);
     }
+    const s = (await c.query('SELECT id, sale_no FROM sales WHERE id = $1', [opened.p_sale_id])).rows[0];
+
     await audit(c, req.user.id, 'sale.create', 'sale', s.id, { sale_no: s.sale_no, total, method });
     return s;
   });

@@ -1,10 +1,10 @@
 // CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
-//   Tabornal | GCASH_TXN: record cash in and cash out, view history
-// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
+//   Tabornal | GCASH_TXN: record cash in and out, view history, edit, delete
+// The server runs these as stored routines (see the labels in server/routes/).
 import { api } from '../api.js';
-import { h, peso, num, fmtTime, fmtDate, fmtDateTime, fmtDay, fmtWeekday, toast, field, input, withIcon, peso$, busy, showFieldErrors, debounce, hourLabel, delta } from '../util.js';
+import { h, peso, num, fmtTime, fmtDate, fmtDateTime, fmtDay, fmtWeekday, toast, field, input, withIcon, peso$, busy, showFieldErrors, debounce, hourLabel, delta, openModal, confirmModal } from '../util.js';
 import { icon } from '../icons.js';
-import { can } from '../state.js';
+import { can, isOwner } from '../state.js';
 import { pageHead, card, kpi, chips, emptyState, pager, statusBadge, insightStrip, csvLink } from '../components.js';
 import { groupedBars, barChart, legend, COLORS } from '../charts.js';
 import { avatarFor } from '../avatars.js';
@@ -135,13 +135,41 @@ export const cashIn = txForm('cash_in');
 export const cashOut = txForm('cash_out');
 
 // ---- detail -------------------------------------------------------------------------------------------------------
+// CLASS PART: Tabornal | GCASH_TXN | UPDATE
+function editModal(t) {
+  const f = { customer_name: input({ value: t.customer_name }), gcash_number: input({ value: t.gcash_number || '', placeholder: '09XXXXXXXXX' }),
+    amount: peso$({ value: t.amount }), fee: peso$({ value: t.fee }) };
+  const boxes = { customer_name: field('Customer', f.customer_name), gcash_number: field('GCash number', f.gcash_number), amount: field('Amount', f.amount), fee: field('Service fee', f.fee) };
+  const err = h('div', { class: 'alert err hidden' });
+  const btn = h('button', { class: 'btn primary' }, 'Save changes');
+  const m = openModal(h('div', null, h('h2', null, `Edit ${t.gc_no}`), h('p', { class: 'muted' }, 'Fix an encoding mistake. The float and drawer follow the new figures.'),
+    h('div', { class: 'stack', style: { marginTop: '14px' } }, ...Object.values(boxes), err),
+    h('div', { class: 'modal-actions' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), btn)));
+  btn.addEventListener('click', () => busy(btn, async () => {
+    err.classList.add('hidden'); showFieldErrors(boxes);
+    try {
+      await api.put(`/api/gcash/${t.id}`, { customer_name: f.customer_name.value, gcash_number: f.gcash_number.value, amount: f.amount.querySelector('input').value, fee: f.fee.querySelector('input').value });
+      m.close(); toast('Transaction updated', 'ok'); go(`/gcash/${t.id}`);
+    } catch (ex) { if (ex.fields && Object.keys(ex.fields).length) showFieldErrors(boxes, ex.fields); else { err.textContent = ex.message; err.classList.remove('hidden'); } }
+  }));
+}
+
+// CLASS PART: Tabornal | GCASH_TXN | DELETE
+async function deleteTxn(t) {
+  if (!(await confirmModal({ title: 'Delete this transaction?', message: `${t.gc_no} for ${t.customer_name} will be removed for good, and the float and drawer will change.`, confirmText: 'Delete', danger: true }))) return;
+  try { await api.del(`/api/gcash/${t.id}`); toast('Transaction deleted', 'ok'); go('/gcash'); }
+  catch (ex) { toast(ex.message, 'err'); }
+}
+
 export async function detail({ params }) {
   const { transaction: t, effects: e } = await api.get(`/api/gcash/${params.id}`);
   const isIn = t.type === 'cash_in';
   const steps = isIn
     ? [['Customer paid cash', `${peso(e.cash_from_customer, 2)} (amount ${peso(t.amount)} + fee ${peso(t.fee)})`], ['GCash sent', `${peso(t.amount)} to ${t.gcash_number || t.customer_name}`]]
     : [['Customer sent GCash', `${peso(t.amount)} to the store wallet${t.reference ? `, ref ${t.reference}` : ''}`], ['Cash handed over', `${peso(e.cash_to_customer, 2)}${t.fee_mode === 'deduct' ? ` (fee ${peso(t.fee)} deducted)` : ''}`], e.cash_from_customer ? ['Fee collected', peso(e.cash_from_customer, 2)] : null].filter(Boolean);
-  return h('div', { class: 'stack' }, pageHead({ crumb: { to: '/gcash', label: 'GCash' }, title: t.gc_no, subtitle: fmtDateTime(t.created_at), actions: [typeBadge(t.type), statusBadge(t.status)] }),
+  return h('div', { class: 'stack' }, pageHead({ crumb: { to: '/gcash', label: 'GCash' }, title: t.gc_no, subtitle: fmtDateTime(t.created_at), actions: [typeBadge(t.type), statusBadge(t.status),
+    isOwner() ? h('button', { type: 'button', class: 'btn sm', onclick: () => editModal(t) }, 'Edit') : null,
+    isOwner() ? h('button', { type: 'button', class: 'btn sm danger', onclick: () => deleteTxn(t) }, 'Delete') : null] }),
     h('div', { class: 'grid g-main' },
       card(h('dl', { class: 'kv' }, h('dt', null, 'Customer'), h('dd', null, t.customer_name), h('dt', null, 'GCash number'), h('dd', null, t.gcash_number || '—'), h('dt', null, 'Amount'), h('dd', { class: 'num bold' }, peso(t.amount, 2)),
         h('dt', null, 'Service fee'), h('dd', { class: 'num' }, peso(t.fee, 2)), isIn ? null : [h('dt', null, 'Fee taken'), h('dd', null, t.fee_mode === 'separate' ? 'Paid separately by customer' : 'Deducted from amount')],

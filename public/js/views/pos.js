@@ -1,7 +1,7 @@
 // CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
 //   Catat    | SALE, SALE_ITEM: open a sale and add items (at checkout)
 //   Aredidon | PRODUCT: search; stock goes down at checkout
-// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
+// The server runs these as stored routines (see the labels in server/routes/).
 import { api } from '../api.js';
 import { h, peso, num, toast, openModal, field, input, withIcon, peso$, busy, setFieldError, debounce, confirmModal } from '../util.js';
 import { icon } from '../icons.js';

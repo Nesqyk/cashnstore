@@ -1,8 +1,9 @@
 const express = require('express');
 const { query } = require('../db');
-const { HttpError, wrap, bad, int, oneOf, toCsv } = require('../lib/http');
+const { HttpError, wrap, int, oneOf, toCsv } = require('../lib/http');
 const { can } = require('../middleware/auth');
 const { audit } = require('../lib/audit');
+const { routine } = require('../lib/routine');
 
 const router = express.Router();
 
@@ -76,16 +77,6 @@ router.get('/restocks', can('inventory.view'), wrap(async (req, res) => {
 // ---- low-stock alert records ---------------------------------------------------------------
 // inventory_alert is only reached through the stored routines in db/05_inventory_alerts.sql,
 // which hold the rules. These routes pass the request on and turn their errors into responses.
-async function routine(sql, params) {
-  try {
-    return await query(sql, params);
-  } catch (err) {
-    if (err.code === 'P0002') throw new HttpError(404, err.message);   // not found
-    if (err.code === 'P0001') throw bad(err.message);                  // a rule said no
-    if (err.code === '42501' && /^Access denied/.test(err.message)) throw new HttpError(403, err.message);
-    throw err;
-  }
-}
 const alertId = (req) => int(req.params.id, { min: 1, max: 2147483647, field: 'alert_id' });
 
 // CLASS PART: Sasutil | INVENTORY_ALERT | READ
