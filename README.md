@@ -2,6 +2,15 @@
 
 ## Where are our stored routines?
 
+**Click your name for your own page:**
+
+| My page | Tables |
+| --- | --- |
+| [James A. Aredidon](docs/members/aredidon.md) | `user_account`, `product` |
+| [Kirsten Iana Catat](docs/members/catat.md) | `sale`, `sale_item` |
+| [Tyrone Tabornal](docs/members/tabornal.md) | `gcash_txn`, `cash_in_txn`, `cash_out_txn` |
+| [Mary Angel Kate Sasutil](docs/members/sasutil.md) | `inventory_alert` |
+
 **Full guide: [docs/STORED_ROUTINES.md](docs/STORED_ROUTINES.md)** (which line of the backend calls each routine, pgAdmin steps, how to show it)
 
 | Member | Routines | SQL file |
