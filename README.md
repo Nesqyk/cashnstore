@@ -2,6 +2,8 @@
 
 ## Where are our stored routines?
 
+**New here?** [Set it up on your computer](docs/LOCAL_SETUP.md) · [See the routines in pgAdmin](docs/PGADMIN.md)
+
 **Click your name for your own page:**
 
 | My page | Tables |
