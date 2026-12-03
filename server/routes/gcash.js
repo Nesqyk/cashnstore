@@ -3,6 +3,7 @@ const { query, tx } = require('../db');
 const { wrap, bad, notFound, text, money, oneOf, paging } = require('../lib/http');
 const { can } = require('../middleware/auth');
 const { audit } = require('../lib/audit');
+const { routine } = require('../lib/routine');
 const { calcFee, effects } = require('../lib/gcash');
 
 const router = express.Router();
@@ -42,19 +43,20 @@ router.get('/analytics', can('gcash.view'), wrap(async (req, res) => {
 }));
 
 // CLASS PART: Tabornal | GCASH_TXN | READ
-// Class routine: fn_get_gcash_history  (db/class/30_tabornal.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: fn_get_gcash_history  (app version in db/08_tabornal_routines.sql)
 router.get('/', can('gcash.view'), wrap(async (req, res) => {
   const { size, page, offset } = paging(req.query, 10);
   const where = []; const params = [];
   const add = (v) => { params.push(v); return `$${params.length}`; };
-  if (req.query.type) where.push(`g.type = ${add(oneOf(req.query.type, ['cash_in', 'cash_out'], { field: 'type' }))}`);
+  const type = req.query.type ? oneOf(req.query.type, ['cash_in', 'cash_out'], { field: 'type' }).toUpperCase() : null;
   const period = req.query.period || 'week';
+  let start = 'NULL::date'; let end = 'NULL::date';
   if (period !== 'all') {
     oneOf(period, ['today', 'week', 'month', '30d'], { field: 'period' });
     const n = add(period);
-    where.push(`(g.created_at AT TIME ZONE store_tz())::date BETWEEN (SELECT d_from FROM period_range(${n})) AND (SELECT d_to FROM period_range(${n}))`);
+    start = `(SELECT d_from FROM period_range(${n}))`; end = `(SELECT d_to FROM period_range(${n}))`;
   }
+  const source = `FROM fn_get_gcash_history(${start}, ${end}, ${add(type)}, NULL) f JOIN gcash_transactions g ON g.id = f.txn_id`;
   if (req.query.q) {
     const n = add(`%${String(req.query.q).trim().toLowerCase().replace(/[%_]/g, '')}%`);
     where.push(`(lower(g.gc_no) LIKE ${n} OR lower(g.customer_name) LIKE ${n} OR lower(COALESCE(g.reference, '')) LIKE ${n} OR COALESCE(g.gcash_number, '') LIKE ${n})`);
@@ -64,11 +66,11 @@ router.get('/', can('gcash.view'), wrap(async (req, res) => {
     query(
       `SELECT g.id, g.gc_no, g.type, g.customer_name, g.gcash_number, g.amount, g.fee, g.fee_mode, g.reference, g.status, g.created_at,
               u.full_name AS cashier, u.avatar_key AS cashier_avatar
-       FROM gcash_transactions g JOIN users u ON u.id = g.user_id ${w}
+       ${source} JOIN users u ON u.id = g.user_id ${w}
        ORDER BY g.created_at DESC, g.id DESC LIMIT ${size} OFFSET ${offset}`, params),
     query(
-      `SELECT count(*)::int AS n, COALESCE(sum(amount), 0) AS amount, COALESCE(sum(fee), 0) AS fees
-       FROM gcash_transactions g ${w}`, params),
+      `SELECT count(*)::int AS n, COALESCE(sum(g.amount), 0) AS amount, COALESCE(sum(g.fee), 0) AS fees
+       ${source} ${w}`, params),
   ]);
   res.json({ transactions: rows.rows, total: sum.rows[0].n, sum_amount: sum.rows[0].amount, sum_fees: sum.rows[0].fees, page, size });
 }));
@@ -103,8 +105,7 @@ router.get('/:id(\\d+)', can('gcash.view'), wrap(async (req, res) => {
 }));
 
 // CLASS PART: Tabornal | GCASH_TXN | CREATE
-// Class routine: sp_record_cash_in, sp_record_cash_out  (db/class/30_tabornal.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: sp_record_cash_in or sp_record_cash_out  (app version in db/08_tabornal_routines.sql)
 router.post('/', can('gcash.transact'), wrap(async (req, res) => {
   const type = oneOf(req.body.type, ['cash_in', 'cash_out'], { field: 'type' });
   const amount = money(req.body.amount, { min: 1, max: 50000, field: 'amount' });
@@ -128,14 +129,45 @@ router.post('/', can('gcash.transact'), wrap(async (req, res) => {
     if (type === 'cash_out' && Number(bal.d) < e.cash_to_customer) {
       throw bad(`Not enough cash in the drawer. Only ₱${Number(bal.d).toLocaleString('en-PH')} available.`, { amount: 'More than the cash in the drawer' });
     }
-    const r = (await c.query(
-      `INSERT INTO gcash_transactions (type, customer_name, gcash_number, amount, fee, fee_mode, reference, user_id, station)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, gc_no`,
-      [type, customer, number || null, amount, fee, feeMode, reference, req.user.id, req.user.station || 'Register 1'])).rows[0];
+    const station = req.user.station || 'Register 1';
+    const call = type === 'cash_in'
+      ? await routine('CALL sp_record_cash_in($1,$2,$3,$4,$5,NULL,$6,$7)', [req.user.id, customer, amount, number || null, fee, reference, station], c)
+      : await routine('CALL sp_record_cash_out($1,$2,$3,$4,$5,NULL,$6,$7,$8)', [req.user.id, customer, amount, number || null, fee, feeMode, reference, station], c);
+    const r = (await c.query('SELECT id, gc_no FROM gcash_transactions WHERE id = $1', [call.rows[0].p_txn_id])).rows[0];
     await audit(c, req.user.id, 'gcash.' + type, 'gcash', r.id, { gc_no: r.gc_no, amount, fee });
     return { ...r, fee, effects: e };
   });
   res.status(201).json(created);
+}));
+
+// CLASS PART: Tabornal | GCASH_TXN | UPDATE
+// CALLS: sp_update_gcash_txn  (app version in db/08_tabornal_routines.sql)
+// Fix a wrongly encoded entry (Owner only, checked inside the routine).
+router.put('/:id(\\d+)', can('gcash.transact'), wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const customer = text(req.body.customer_name, { max: 80, required: true, field: 'customer_name' });
+  const amount = money(req.body.amount, { min: 1, max: 50000, field: 'amount' });
+  const fee = money(req.body.fee, { min: 0, max: 50000, field: 'fee' });
+  const number = text(req.body.gcash_number, { max: 20 }).replace(/[\s-]/g, '');
+  if (number && !/^(\+?63|0)?9\d{9}$/.test(number)) throw bad('Enter a valid mobile number', { gcash_number: 'Use an 11-digit mobile number' });
+  await tx(async (c) => {
+    await c.query('SELECT pg_advisory_xact_lock(7001)');
+    await routine('CALL sp_update_gcash_txn($1,$2,$3,$4,$5,$6)', [id, customer, amount, fee, number, req.user.id], c);
+    await audit(c, req.user.id, 'gcash.update', 'gcash', id, { amount, fee });
+  });
+  res.json({ ok: true });
+}));
+
+// CLASS PART: Tabornal | GCASH_TXN | DELETE
+// CALLS: sp_delete_gcash_txn  (app version in db/08_tabornal_routines.sql)
+router.delete('/:id(\\d+)', can('gcash.transact'), wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  await tx(async (c) => {
+    await c.query('SELECT pg_advisory_xact_lock(7001)');
+    await routine('CALL sp_delete_gcash_txn($1, $2)', [req.user.id, id], c);
+    await audit(c, req.user.id, 'gcash.delete', 'gcash', id);
+  });
+  res.json({ ok: true });
 }));
 
 module.exports = router;

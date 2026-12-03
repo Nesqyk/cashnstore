@@ -1,6 +1,6 @@
 // CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
-//   Aredidon | USER_ACCOUNT: create, read, update
-// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
+//   Aredidon | USER_ACCOUNT: create, read, update, delete
+// The server runs these as stored routines (see the labels in server/routes/).
 import { api } from '../api.js';
 import { h, peso, num, ago, fmtDateTime, toast, openModal, field, input, withIcon, peso$, busy, showFieldErrors, setFieldError, debounce, switchEl, confirmModal } from '../util.js';
 import { icon } from '../icons.js';
@@ -9,6 +9,7 @@ import { avatar, avatarFor, AVATAR_KEYS, avatarSvg } from '../avatars.js';
 import { hbars } from '../charts.js';
 import { fromHtml } from '../util.js';
 import { href, go } from '../router.js';
+import { isOwner } from '../state.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -117,13 +118,23 @@ export async function form({ params }, panel) {
       // these act at once, without the Save button
       editing ? card(h('div', { class: 'row wrap s8' },
         h('button', { type: 'button', class: 'btn', onclick: () => sendReset(s) }, icon('mail', 16), 'Send reset link'),
-        h('button', { type: 'button', class: 'btn', onclick: () => tempPassword(s) }, icon('key', 16), 'Create temporary password')), { title: 'Access', subtitle: 'These happen right away, without saving.' }) : null,
+        h('button', { type: 'button', class: 'btn', onclick: () => tempPassword(s) }, icon('key', 16), 'Create temporary password'),
+        isOwner() ? h('button', { type: 'button', class: 'btn danger', onclick: () => deleteStaff(s, panel) }, 'Delete account') : null), { title: 'Access', subtitle: 'These happen right away, without saving.' }) : null,
     ],
     error: err,
     actions: save,
     onSubmit: submit,
     snapshot: values,
   };
+}
+
+// CLASS PART: Aredidon | USER_ACCOUNT | DELETE
+async function deleteStaff(s, panel) {
+  if (!(await confirmModal({ title: 'Delete this account?', message: `${s.full_name} will be removed for good. This only works for accounts with no sales or GCash records.`, confirmText: 'Delete', danger: true }))) return;
+  try { await api.del(`/api/staff/${s.id}`); } catch (ex) { toast(ex.message, 'err'); return; }
+  panel.finish();
+  toast('Account deleted', 'ok');
+  panel.refreshBehind();
 }
 
 async function sendReset(s) {

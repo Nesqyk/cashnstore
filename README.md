@@ -2,7 +2,7 @@
 
 ## Where are our stored routines?
 
-**Full guide: [docs/STORED_ROUTINES.md](docs/STORED_ROUTINES.md)** (files, pgAdmin steps, app endpoints, known problems)
+**Full guide: [docs/STORED_ROUTINES.md](docs/STORED_ROUTINES.md)** (which line of the backend calls each routine, pgAdmin steps, how to show it)
 
 | Member | Routines | SQL file |
 | --- | --- | --- |
@@ -13,7 +13,7 @@
 
 - **In pgAdmin:** database `cashnstore` > Schemas > `cashnstore` > **Functions and Procedures** (two separate lists; check both). Each one's **Comment** names its owner.
 - **Supporting functions** (app analytics, reports, helpers and the security functions) are labelled too, with an owner or **Shared (Group 7)**. They are not submitted routines. See the [list in the guide](docs/STORED_ROUTINES.md#supporting-functions).
-- **The web app** calls only the app version of Sasutil's routines (schema `public`). Its other features use their own SQL.
+- **The web app calls every member's routines**, through app versions in schema `public`: `db/05` to `db/08`. The class versions in `db/class/` are not called.
 
 Point of sale, inventory, GCash cash in/out and store analytics for a small tindahan.
 Plain HTML/JS front end (no build step), Node + Express back end, PostgreSQL database.
@@ -60,7 +60,7 @@ Afterwards, open pgAdmin, right-click *Databases* > *Refresh*, and `cashnstore` 
 ### Or do it by hand in pgAdmin
 
 1. Right-click *Databases > Create > Database*, name it `cashnstore`, encoding `UTF8`.
-2. Open the Query Tool on it and run, in order: `db/01_schema.sql`, `db/02_rbac.sql`, `db/03_functions.sql`, `db/05_inventory_alerts.sql`, `db/04_demo_seed.sql` (skip the seed for an empty store). `db/00_reset.sql` wipes everything and is only for starting over.
+2. Open the Query Tool on it and run, in order: `db/01_schema.sql`, `db/02_rbac.sql`, `db/03_functions.sql`, `db/05_inventory_alerts.sql`, `db/06_aredidon_routines.sql`, `db/07_catat_routines.sql`, `db/08_tabornal_routines.sql`, `db/04_demo_seed.sql` (skip the seed for an empty store). `db/00_reset.sql` wipes everything and is only for starting over.
 3. `cp .env.example .env`, set `DATABASE_URL` (like `postgres://postgres:YOURPASSWORD@localhost:5432/cashnstore`) and `SESSION_SECRET`, then `npm start`.
 
 ### Demo logins

@@ -5,6 +5,7 @@ const { query, tx } = require('../db');
 const { wrap, bad, notFound, text, email, int, money, checkPassword, username } = require('../lib/http');
 const { can } = require('../middleware/auth');
 const { audit } = require('../lib/audit');
+const { routine } = require('../lib/routine');
 const { revokeSessions } = require('../lib/users');
 const { deliverResetCode } = require('../lib/mailer');
 
@@ -18,7 +19,8 @@ const avatar = (v) => {
   return s || null;
 };
 
-// Staff = everyone who is not the owner.
+// Staff = everyone who is not the owner. The accounts come from fn_view_staff_accounts ($1 = who is asking);
+// the joins add what only the app shows.
 const LIST_SQL = `
   SELECT u.id, u.username, u.full_name, u.email, u.mobile, u.avatar_key, u.job_title, u.station, u.daily_goal,
          u.is_active, u.last_login_at, u.created_at,
@@ -26,23 +28,22 @@ const LIST_SQL = `
          EXISTS (SELECT 1 FROM shifts sh WHERE sh.user_id = u.id AND sh.ended_at IS NULL) AS on_shift,
          COALESCE((SELECT json_agg(json_build_object('weekday', ss.weekday, 'shift', ss.shift) ORDER BY ss.weekday, ss.shift)
                    FROM staff_schedule ss WHERE ss.user_id = u.id), '[]'::json) AS schedule
-  FROM users u JOIN roles r ON r.id = u.role_id
+  FROM fn_view_staff_accounts($1, 'Staff') f JOIN users u ON u.id = f.user_id
   LEFT JOIN LATERAL (
     SELECT sum(s.total) AS total, count(*) AS n FROM sales s
     WHERE s.user_id = u.id AND s.status = 'completed' AND (s.created_at AT TIME ZONE store_tz())::date = store_today()
   ) t ON true
-  WHERE r.code <> 'owner'`;
+  WHERE true`;
 
 // CLASS PART: Aredidon | USER_ACCOUNT | READ
-// Class routine: fn_view_staff_accounts  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: fn_view_staff_accounts  (app version in db/06_aredidon_routines.sql)
 router.get('/', wrap(async (req, res) => {
-  const params = []; let extra = '';
+  const params = [req.user.id]; let extra = '';
   if (req.query.q) {
     params.push(`%${String(req.query.q).trim().toLowerCase().replace(/[%_]/g, '')}%`);
-    extra = ` AND (lower(u.full_name) LIKE $1 OR lower(u.username) LIKE $1)`;
+    extra = ` AND (lower(u.full_name) LIKE $2 OR lower(u.username) LIKE $2)`;
   }
-  const { rows } = await query(`${LIST_SQL}${extra} ORDER BY u.is_active DESC, lower(u.full_name)`, params);
+  const { rows } = await routine(`${LIST_SQL}${extra} ORDER BY u.is_active DESC, lower(u.full_name)`, params);
   res.json({ staff: rows, counts: { total: rows.length, active: rows.filter((r) => r.is_active).length } });
 }));
 
@@ -51,17 +52,17 @@ router.get('/analytics', wrap(async (req, res) => {
   res.json(rows[0].data);
 }));
 
-// RELATED TO CLASS PART: Aredidon | USER_ACCOUNT. No exact class routine.
+// CLASS PART: Aredidon | USER_ACCOUNT | READ
+// CALLS: fn_view_staff_accounts  (app version in db/06_aredidon_routines.sql)
 // Shows one account (fn_view_staff_accounts returns a list).
 router.get('/:id(\\d+)', wrap(async (req, res) => {
-  const { rows } = await query(`${LIST_SQL} AND u.id = $1`, [parseInt(req.params.id, 10)]);
+  const { rows } = await routine(`${LIST_SQL} AND u.id = $2`, [req.user.id, parseInt(req.params.id, 10)]);
   if (!rows[0]) throw notFound('Staff member not found');
   res.json({ staff: rows[0] });
 }));
 
 // CLASS PART: Aredidon | USER_ACCOUNT | CREATE
-// Class routine: sp_add_staff_account  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: sp_add_staff_account  (app version in db/06_aredidon_routines.sql)
 router.post('/', wrap(async (req, res) => {
   const d = {
     username: username(req.body.username),
@@ -76,16 +77,13 @@ router.post('/', wrap(async (req, res) => {
   const password = checkPassword(req.body.password, { field: 'password' });
   if (req.body.confirm !== undefined && req.body.confirm !== req.body.password) throw bad('Passwords do not match', { confirm: 'Does not match' });
   const mustChange = req.body.must_change_password !== false;
-  const hash = await bcrypt.hash(password, 10);
   try {
     const id = await tx(async (c) => {
-      const role = (await c.query(`SELECT id FROM roles WHERE code = 'cashier'`)).rows[0];
-      const r = (await c.query(
-        `INSERT INTO users (username, full_name, email, mobile, password_hash, role_id, job_title, station, avatar_key, daily_goal, must_change_password, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-        [d.username, d.full_name, d.email, d.mobile, hash, role.id, d.job_title, d.station, d.avatar_key, d.daily_goal, mustChange, req.user.id])).rows[0];
-      await audit(c, req.user.id, 'staff.create', 'user', r.id, { username: d.username });
-      return r.id;
+      // the routine hashes the password and fixes the role to Staff
+      const r = (await routine('CALL sp_add_staff_account($1,$2,$3,$4,$5,$6,NULL,$7,$8,$9,$10,$11)',
+        [req.user.id, d.username, password, d.full_name, d.email, d.mobile, d.job_title, d.station, d.avatar_key, d.daily_goal, mustChange], c)).rows[0];
+      await audit(c, req.user.id, 'staff.create', 'user', r.p_user_id, { username: d.username });
+      return r.p_user_id;
     });
     res.status(201).json({ id });
   } catch (err) {
@@ -105,8 +103,7 @@ async function mustBeStaff(client, id) {
 }
 
 // CLASS PART: Aredidon | USER_ACCOUNT | UPDATE
-// Class routine: sp_update_staff_account  (db/class/10_aredidon.sql)
-// NOT CALLED: this endpoint uses its own SQL on the app's tables.
+// CALLS: sp_update_staff_account  (app version in db/06_aredidon_routines.sql)
 router.put('/:id(\\d+)', wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const d = {
@@ -122,10 +119,8 @@ router.put('/:id(\\d+)', wrap(async (req, res) => {
   try {
     await tx(async (c) => {
       await mustBeStaff(c, id);
-      await c.query(
-        `UPDATE users SET full_name=$1, email=$2, mobile=$3, job_title=$4, station=$5, avatar_key=$6, daily_goal=$7,
-                is_active = COALESCE($8, is_active), updated_at = now() WHERE id = $9`,
-        [d.full_name, d.email, d.mobile, d.job_title, d.station, d.avatar_key, d.daily_goal, active ?? null, id]);
+      await routine('CALL sp_update_staff_account($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9,$10)',
+        [req.user.id, id, d.full_name, d.mobile || '', active ?? null, d.email || '', d.job_title, d.station, d.avatar_key || '', d.daily_goal], c);
       if (active === false) await revokeSessions(c, id);       // switching "Can log in" off signs them out now
       await audit(c, req.user.id, active === false ? 'staff.deactivate' : 'staff.update', 'user', id);
     });
@@ -136,8 +131,20 @@ router.put('/:id(\\d+)', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// RELATED TO CLASS PART: Aredidon | USER_ACCOUNT. No exact class routine.
-// Sends a password reset code. (The app has no endpoint for sp_delete_staff_account.)
+// CLASS PART: Aredidon | USER_ACCOUNT | DELETE
+// CALLS: sp_delete_staff_account  (app version in db/06_aredidon_routines.sql)
+// Delete an account that never made a sale or a GCash transaction.
+router.delete('/:id(\\d+)', wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  await tx(async (c) => {
+    const u = await mustBeStaff(c, id);
+    await revokeSessions(c, id);                              // rolled back if the routine refuses
+    await routine('CALL sp_delete_staff_account($1, $2)', [req.user.id, id], c);
+    await audit(c, req.user.id, 'staff.delete', 'user', id, { username: u.username });
+  });
+  res.json({ ok: true });
+}));
+
 // "Send reset link": we email a 6-digit code the person can enter on the Forgot password screen.
 router.post('/:id(\\d+)/send-reset', wrap(async (req, res) => {
   const id = parseInt(req.params.id, 10);

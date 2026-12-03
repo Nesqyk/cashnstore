@@ -1,10 +1,10 @@
 // CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
-//   Aredidon | PRODUCT: create, search, update, restock
-// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
+//   Aredidon | PRODUCT: create, search, update, restock, delete
+// The server runs these as stored routines (see the labels in server/routes/).
 import { api } from '../api.js';
 import { h, peso, num, fmtDay, toast, openModal, field, input, withIcon, peso$, busy, showFieldErrors, setFieldError, debounce, confirmModal } from '../util.js';
 import { icon } from '../icons.js';
-import { can } from '../state.js';
+import { can, isOwner } from '../state.js';
 import { pageHead, card, chips, emptyState, pager, redraw, stockBadge, insightStrip } from '../components.js';
 import { sparkline } from '../charts.js';
 import { href, go } from '../router.js';
@@ -172,6 +172,14 @@ export async function form({ params }, panel) {
     panel.refreshBehind();
     panel.requestClose();                          // asks first if there are unsaved edits
   } }, archiveLabel()) : null;
+  // CLASS PART: Aredidon | PRODUCT | DELETE
+  const deleteBtn = editing && isOwner() ? h('button', { class: 'btn danger', type: 'button', onclick: async () => {
+    if (!(await confirmModal({ title: 'Delete this product for good?', message: 'This only works for a product with no sales, deliveries or open alerts. Otherwise archive it.', confirmText: 'Delete', danger: true }))) return;
+    try { await api.del(`/api/products/${params.id}`); } catch (ex) { toast(ex.message, 'err'); return; }
+    panel.finish();
+    toast('Product deleted', 'ok');
+    panel.refreshBehind();
+  } }, 'Delete permanently') : null;
   const adjustBtn = editing ? h('button', { class: 'btn', type: 'button', onclick: () => adjustModal(p, (qty) => {
     p.stock_qty = qty; f.stock_qty.value = qty; refresh();     // only the stock changes; other edits stay
     panel.refreshBehind();
@@ -186,7 +194,7 @@ export async function form({ params }, panel) {
       card(h('div', { class: 'form-grid' }, boxes.stock_qty, boxes.unit, boxes.reorder_level, boxes.supplier_id), { title: 'Stock' }),
       card(h('div', null, boxes.image_url, h('p', { class: 'hint small muted' }, 'Paste a link to a photo. Upload is not set up yet.')), { title: 'Photo' }),
       card(h('div', { class: 'row' }, preview, h('p', { class: 'small muted grow' }, 'This is how it looks to the cashier on the register.')), { title: 'How it shows on the register' }),
-      editing ? card(h('div', { class: 'row wrap s8' }, adjustBtn, archiveBtn), { title: 'Stock and status', subtitle: 'These happen right away, without saving.' }) : null,
+      editing ? card(h('div', { class: 'row wrap s8' }, adjustBtn, archiveBtn, deleteBtn), { title: 'Stock and status', subtitle: 'These happen right away, without saving.' }) : null,
     ],
     error: err,
     actions: [saveMore, save],

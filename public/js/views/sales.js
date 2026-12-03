@@ -1,10 +1,10 @@
 // CLASS PARTS ON THIS SCREEN (guide: docs/STORED_ROUTINES.md)
-//   Catat | SALE, SALE_ITEM: sales history and receipt items. A refund is not "void sale".
-// The server does NOT call these class routines; it uses its own SQL (see the labels in server/routes/).
+//   Catat | SALE, SALE_ITEM: history, receipt items, void, change quantity, remove item. A refund is not "void sale".
+// The server runs these as stored routines (see the labels in server/routes/).
 import { api } from '../api.js';
 import { h, peso, num, fmtTime, fmtDate, fmtDateTime, toast, openModal, field, input, withIcon, busy, showFieldErrors, setFieldError, debounce, hourLabel, delta } from '../util.js';
 import { icon } from '../icons.js';
-import { can, session } from '../state.js';
+import { can, session, isOwner } from '../state.js';
 import { pageHead, card, kpi, chips, emptyState, pager, methodBadge, statusBadge, csvLink, segmented } from '../components.js';
 import { avatarFor } from '../avatars.js';
 import { lineChart, donut, hbars, legend, COLORS, MIX_COLORS, METHOD_LABEL } from '../charts.js';
@@ -81,6 +81,8 @@ export async function detail({ params }) {
 
   const actions = [h('button', { class: 'btn', onclick: () => printReceipt(holder.firstChild) }, icon('print', 16), 'Print receipt')];
   if (data.can_refund) actions.push(h('button', { class: 'btn danger', onclick: () => refundModal(sale) }, icon('undo', 16), 'Issue refund'));
+  const canEdit = isOwner() && sale.status === 'completed';
+  if (canEdit) actions.push(h('button', { class: 'btn danger', onclick: () => voidModal(sale) }, 'Void sale'));
 
   return h('div', { class: 'stack' },
     pageHead({ crumb: { to: '/sales', label: 'Sales' }, title: sale.sale_no, subtitle: fmtDateTime(sale.created_at), actions }),
@@ -88,8 +90,11 @@ export async function detail({ params }) {
     h('div', { class: 'grid g-main' },
       h('div', { class: 'stack' },
         card(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
-          h('thead', null, h('tr', null, ['Item', 'Qty', 'Price', 'Total'].map((t, i) => h('th', { class: i ? 'right' : '' }, t)))),
-          h('tbody', null, items.map((i) => h('tr', null, h('td', null, h('div', { class: 'bold' }, i.name), h('div', { class: 'small muted' }, i.description)), h('td', { class: 'right num' }, i.qty), h('td', { class: 'right num' }, peso(i.unit_price, 2)), h('td', { class: 'right num bold' }, peso(i.line_total, 2))))))),
+          h('thead', null, h('tr', null, ['Item', 'Qty', 'Price', 'Total', ...(canEdit ? [''] : [])].map((t, i) => h('th', { class: i ? 'right' : '' }, t)))),
+          h('tbody', null, items.map((i) => h('tr', null, h('td', null, h('div', { class: 'bold' }, i.name), h('div', { class: 'small muted' }, i.description)), h('td', { class: 'right num' }, i.qty), h('td', { class: 'right num' }, peso(i.unit_price, 2)), h('td', { class: 'right num bold' }, peso(i.line_total, 2)),
+            canEdit ? h('td', { class: 'right' }, h('div', { class: 'row s8', style: { justifyContent: 'flex-end' } },
+              h('button', { type: 'button', class: 'btn sm', onclick: () => qtyModal(sale, i) }, 'Change'),
+              h('button', { type: 'button', class: 'btn sm danger', onclick: () => removeItem(sale, i) }, 'Remove'))) : null))))),
           { title: 'Items' }),
         card(h('dl', { class: 'kv' },
           h('dt', null, 'Status'), h('dd', null, statusBadge(sale.status)), h('dt', null, 'Cashier'), h('dd', null, h('span', { class: 'row s8' }, avatarFor(sale.cashier, sale.cashier_avatar, 'sm'), sale.cashier)),
@@ -100,6 +105,43 @@ export async function detail({ params }) {
           h('dt', null, 'Total'), h('dd', { class: 'num bold', style: { fontSize: '20px' } }, peso(sale.total, 2)),
           sale.cash_received != null ? [h('dt', null, 'Cash received'), h('dd', { class: 'num' }, peso(sale.cash_received, 2)), h('dt', null, 'Change'), h('dd', { class: 'num' }, peso(sale.change_given, 2))] : null), { title: 'Sale details' })),
       card(h('div', { class: 'stack s12' }, segmented([{ value: '80', label: '80 mm' }, { value: '58', label: '58 mm' }, { value: 'a4', label: 'A4' }], size, (v) => { size = v; paint(); }), holder), { title: 'Receipt' })));
+}
+
+// CLASS PART: Catat | SALE_ITEM | UPDATE
+function qtyModal(sale, item) {
+  const qty = input({ type: 'number', min: 1, value: item.qty }); const box = field('New quantity', qty);
+  const btn = h('button', { class: 'btn primary' }, 'Save');
+  const m = openModal(h('div', null, h('h2', null, 'Change quantity'), h('p', { class: 'muted' }, `${item.name} on ${sale.sale_no}. Stock and totals will follow.`),
+    h('div', { class: 'stack', style: { marginTop: '14px' } }, box),
+    h('div', { class: 'modal-actions' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), btn)));
+  btn.addEventListener('click', () => busy(btn, async () => {
+    try { await api.put(`/api/sales/${sale.id}/items/${item.id}`, { qty: qty.value }); m.close(); toast('Quantity changed', 'ok'); go(`/sales/${sale.id}`); }
+    catch (ex) { setFieldError(box, ex.fields?.qty || ex.message); }
+  }));
+}
+
+// CLASS PART: Catat | SALE_ITEM | DELETE
+async function removeItem(sale, item) {
+  if (!(await confirmModal({ title: 'Remove this item?', message: `${item.name} will be taken off ${sale.sale_no} and returned to stock.`, confirmText: 'Remove', danger: true }))) return;
+  try { await api.del(`/api/sales/${sale.id}/items/${item.id}`); toast('Item removed', 'ok'); go(`/sales/${sale.id}`); }
+  catch (ex) { toast(ex.message, 'err'); }
+}
+
+// CLASS PART: Catat | SALE | DELETE
+function voidModal(sale) {
+  const needPin = session.store && session.store.has_owner_pin;
+  const pin = input({ type: 'password', inputmode: 'numeric', maxlength: 4, placeholder: '4-digit PIN', autocomplete: 'off' });
+  const boxes = { pin: field('Owner PIN', pin) };
+  const err = h('div', { class: 'alert err hidden' });
+  const btn = h('button', { class: 'btn danger solid' }, 'Void sale');
+  const m = openModal(h('div', null, h('h2', null, 'Void this sale?'), h('p', { class: 'muted' }, `${sale.sale_no} will be deleted from sales history and its items returned to stock. To keep a record, issue a refund instead.`),
+    h('div', { class: 'stack', style: { marginTop: '16px' } }, needPin ? boxes.pin : null, err),
+    h('div', { class: 'modal-actions' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), btn)));
+  btn.addEventListener('click', () => busy(btn, async () => {
+    err.classList.add('hidden'); showFieldErrors(boxes);
+    try { await api.post(`/api/sales/${sale.id}/void`, { pin: pin.value }); m.close(); toast('Sale voided', 'ok'); go('/sales'); }
+    catch (ex) { if (ex.fields && Object.keys(ex.fields).length) showFieldErrors(boxes, ex.fields); else { err.textContent = ex.message; err.classList.remove('hidden'); } }
+  }));
 }
 
 function refundModal(sale) {
