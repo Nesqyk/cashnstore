@@ -2,6 +2,8 @@
 
 CashNStore, Group 7, PC318 Database Management Systems.
 
+**Your own page:** [Aredidon](members/aredidon.md) · [Catat](members/catat.md) · [Tabornal](members/tabornal.md) · [Sasutil](members/sasutil.md)
+
 **Jump to:** [Find your part](#find-your-part) · [Backend map](#backend-map) · [pgAdmin](#see-it-in-pgadmin) · [Showing it to your professor](#showing-it-to-your-professor) · [App vs class version](#how-the-app-version-differs-from-the-class-version) · [Known problems](#known-problems-in-the-class-schema)
 
 ## Read this first
